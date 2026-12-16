@@ -112,7 +112,8 @@ async function workspaceTitle(inventory: CodexInventory, thread: CodexThreadReco
 }
 
 function eventBody(converted: ConvertedCodexThread, compressed: boolean): Buffer {
-  const header = `${JSON.stringify(converted.header)}\n`
+  const physicalHeader = { type: 'session', ...converted.header }
+  const header = `${JSON.stringify(physicalHeader)}\n`
   const body = `${converted.events.map((event) => JSON.stringify(event)).join('\n')}\n`
   if (!compressed) return Buffer.from(header + body, 'utf8')
   return Buffer.concat([

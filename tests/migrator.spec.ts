@@ -71,7 +71,7 @@ function insertItem(history: DatabaseSync, id: string, ordinal: number, type: st
 
 function artifact(header: unknown, events: readonly unknown[]): Buffer {
   return Buffer.concat([
-    zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`)),
+    zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'session', ...(header as object) })}\n`)),
     zstdCompressSync(Buffer.from(`${events.map((event) => JSON.stringify(event)).join('\n')}\n`)),
   ])
 }

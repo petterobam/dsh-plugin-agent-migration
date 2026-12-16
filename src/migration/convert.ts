@@ -3,7 +3,6 @@
 import type { CodexItemRecord, CodexThreadRecord, CodexTurnRecord } from '../codex/inventory.ts'
 
 export interface DshSessionHeader {
-  readonly type: 'session'
   readonly version: 4
   readonly id: string
   readonly createdAt: number
@@ -162,7 +161,6 @@ export function convertCodexThread(
 ): ConvertedCodexThread {
   const id = `session-${thread.threadId}`
   const header: DshSessionHeader = {
-    type: 'session',
     version: 4,
     id,
     createdAt: thread.createdAtMs,
@@ -327,7 +325,7 @@ export function hasModelVisibleContent(events: readonly DshSessionEvent[]): bool
 
 /** Validate the invariants the session persistence read path relies on most heavily. */
 export function validateConvertedThread(converted: ConvertedCodexThread): void {
-  if (converted.header.id !== converted.id || converted.header.version !== 4 || converted.header.type !== 'session') {
+  if (converted.header.id !== converted.id || converted.header.version !== 4) {
     throw new Error('invalid session header')
   }
   for (let index = 0; index < converted.events.length; index++) {
