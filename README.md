@@ -8,7 +8,8 @@
 - 预览新增、更新、无变化、跳过和失败；
 - 生成确定性 DSH v4 会话日志；
 - 通过 `ctx.sessionPersistence` 新建会话；
-- 通过 `ctx.workspaceRegistry` 创建/复用工作区并挂载会话；
+- 通过 `ctx.workspaceRegistry` 迁移每个 Codex 项目根目录，创建/复用工作区并挂载会话；
+- 共享目录只登记一次，已有工作区不改名；
 - 已迁移会话内容变化时支持受控覆盖；
 - Beta/自定义 home 使用 `DSH_HOME`，不写死 `~/.windchat`；
 - 桌面「更多」菜单永久入口与未安装引导由 Desktop-owned 面板提供。

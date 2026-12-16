@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-agent-migration",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "有风 Buddy 官方工具：管理和迁移第三方 Agent 的未归档项目与会话，首批支持 Codex。",
   "license": "MIT",

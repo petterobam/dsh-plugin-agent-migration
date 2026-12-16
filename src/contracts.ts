@@ -15,6 +15,8 @@ export interface AgentProjectView {
   readonly projectId: string
   readonly name: string
   readonly roots: readonly string[]
+  readonly sessionCount: number
+  readonly existingWorkspaces: number
 }
 
 export interface AgentSessionView {
@@ -60,6 +62,7 @@ export interface AgentMigrationScan {
 export interface AgentMigrationRequest {
   readonly dryRun?: boolean
   readonly threadIds?: readonly string[]
+  readonly projectIds?: readonly string[]
 }
 
 export type AgentMigrationResultStatus =
@@ -84,6 +87,26 @@ export interface AgentMigrationSessionResult {
   readonly error?: string
 }
 
+
+export type AgentMigrationWorkspaceStatus = 'created' | 'existing' | 'would-create' | 'missing-cwd' | 'failed'
+
+export interface AgentMigrationWorkspaceResult {
+  readonly path: string
+  readonly title: string
+  readonly status: AgentMigrationWorkspaceStatus
+  readonly error?: string
+}
+
+export type AgentMigrationProjectStatus = 'created' | 'existing' | 'mixed' | 'would-create' | 'missing-cwd' | 'failed'
+
+export interface AgentMigrationProjectResult {
+  readonly projectId: string
+  readonly title: string
+  readonly status: AgentMigrationProjectStatus
+  readonly workspaces: readonly AgentMigrationWorkspaceResult[]
+  readonly error?: string
+}
+
 export interface AgentMigrationReport {
   readonly provider: AgentProviderId
   readonly dryRun: boolean
@@ -96,6 +119,13 @@ export interface AgentMigrationReport {
     readonly skipped: number
     readonly failed: number
   }
+  readonly workspaceCounts: {
+    readonly created: number
+    readonly existing: number
+    readonly skipped: number
+    readonly failed: number
+  }
+  readonly projectResults: readonly AgentMigrationProjectResult[]
   readonly results: readonly AgentMigrationSessionResult[]
   readonly stillRunning: readonly {
     readonly threadId: string

@@ -14,6 +14,7 @@ afterEach(async () => {
 interface Fixture {
   readonly sourceHome: string
   readonly projectDir: string
+  readonly projectOnlyDir: string
   readonly historyPath: string
   readonly statePath: string
 }
@@ -23,8 +24,10 @@ async function fixture(): Promise<Fixture> {
   roots.push(root)
   const sourceHome = join(root, 'codex')
   const projectDir = join(root, 'project')
+  const projectOnlyDir = join(root, 'project-only')
   await mkdir(sourceHome, { recursive: true })
   await mkdir(projectDir, { recursive: true })
+  await mkdir(projectOnlyDir, { recursive: true })
   const state = new DatabaseSync(join(sourceHome, 'state_5.sqlite'))
   state.exec(`
     create table projects (id text primary key, name text not null, position integer not null);
@@ -37,6 +40,8 @@ async function fixture(): Promise<Fixture> {
   `)
   state.prepare('insert into projects values (?, ?, ?)').run('p1', 'Demo Project', 0)
   state.prepare('insert into project_roots values (?, ?, ?)').run('p1', projectDir, 0)
+  state.prepare('insert into projects values (?, ?, ?)').run('p2', 'Project Without Sessions', 1)
+  state.prepare('insert into project_roots values (?, ?, ?)').run('p2', projectOnlyDir, 0)
   state.prepare('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run('thread-1', 'Migration test', '', '', projectDir, 1, 2, 1000, 2000, 'vscode', 'gpt-5', 'openai', 'p1', 0)
   state.close()
@@ -60,7 +65,7 @@ async function fixture(): Promise<Fixture> {
   insertItem(history, 'i1', 0, 'userMessage', { content: [{ type: 'text', text: 'hello' }] })
   insertItem(history, 'i2', 1, 'agentMessage', { text: 'world' })
   history.close()
-  return { sourceHome, projectDir, historyPath, statePath: join(root, 'buddy-home', 'agent-migration', 'codex-state.json') }
+  return { sourceHome, projectDir, projectOnlyDir, historyPath, statePath: join(root, 'buddy-home', 'agent-migration', 'codex-state.json') }
 }
 
 function insertItem(history: DatabaseSync, id: string, ordinal: number, type: string, item: unknown): void {
@@ -79,12 +84,12 @@ function artifact(header: unknown, events: readonly unknown[]): Buffer {
 function fakeRuntime(): {
   readonly ctx: MigratorContext
   readonly attached: string[]
-  readonly workspaces: Array<{ path: string; title: string }>
+  readonly workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }>
   live: Set<string>
 } {
   const records = new Map<string, { readonly location: { readonly path: string } }>()
   const attached: string[] = []
-  const workspaces: Array<{ path: string; title: string }> = []
+  const workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }> = []
   const sessions = { live: new Set<string>() }
   const ctx: MigratorContext = {
     sessionPersistence: {
@@ -105,7 +110,10 @@ function fakeRuntime(): {
       },
     },
     workspaceRegistry: {
+      list: () => workspaces,
       async create(path, title) {
+        const existing = workspaces.find((workspace) => workspace.path === path)
+        if (existing !== undefined) return existing
         const workspace = { path, title: title ?? path, async attachSession(id: string) { attached.push(id) } }
         workspaces.push(workspace)
         return workspace
@@ -124,23 +132,31 @@ describe('AgentMigrationService', () => {
 
     const scan = await service.scan()
     expect(scan.sessions[0]).toMatchObject({ migrated: 'new', projectName: 'Demo Project', running: false })
+    expect(scan.projects.find((project) => project.projectId === 'p2')).toMatchObject({ sessionCount: 0, existingWorkspaces: 0 })
 
-    const first = await service.migrate({ threadIds: ['thread-1'] })
+    const first = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-1'] })
     expect(first.results[0]).toMatchObject({ status: 'created', workspacePath: await realpath(f.projectDir) })
+    expect(first.workspaceCounts).toEqual({ created: 2, existing: 0, skipped: 0, failed: 0 })
+    expect(first.projectResults.map((project) => project.status)).toEqual(['created', 'created'])
+    expect(runtime.workspaces.map((workspace) => workspace.path).sort()).toEqual([
+      await realpath(f.projectDir),
+      await realpath(f.projectOnlyDir),
+    ].sort())
     expect(first.restartRequired).toBe(true)
     expect(runtime.attached).toEqual(['session-thread-1'])
     expect(runtime.workspaces[0]?.title).toBe('Demo Project')
     expect(JSON.parse(await readFile(f.statePath, 'utf8')).threads['thread-1'].title).toBe('Migration test')
 
-    const second = await service.migrate({ threadIds: ['thread-1'] })
+    const second = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-1'] })
     expect(second.results[0]?.status).toBe('unchanged')
+    expect(second.workspaceCounts).toEqual({ created: 0, existing: 2, skipped: 0, failed: 0 })
     expect(second.restartRequired).toBe(false)
 
     const history = new DatabaseSync(f.historyPath)
     insertItem(history, 'i3', 2, 'agentMessage', { text: 'later content' })
     history.close()
     runtime.live.add('session-thread-1')
-    const third = await service.migrate({ threadIds: ['thread-1'] })
+    const third = await service.migrate({ projectIds: [], threadIds: ['thread-1'] })
     expect(third.results[0]?.status).toBe('live-session')
     expect(third.counts.skipped).toBe(1)
   })

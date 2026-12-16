@@ -50,6 +50,7 @@ function ProviderGlyph() {
 export function AgentMigrationView() {
   const [scan, setScan] = useState<AgentMigrationScan>()
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [selectedProjects, setSelectedProjects] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
   const [runningAction, setRunningAction] = useState<'preview' | 'migrate'>()
   const [error, setError] = useState<string>()
@@ -62,6 +63,7 @@ export function AgentMigrationView() {
       const next = await scanAgentSources()
       setScan(next)
       setSelected(selectedDefaults(next))
+      setSelectedProjects(new Set(next.projects.map((project) => project.projectId)))
       setReport(undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -76,7 +78,9 @@ export function AgentMigrationView() {
 
   const groups = useMemo(() => scan === undefined ? [] : groupedSessions(scan), [scan])
   const allIds = useMemo(() => scan?.sessions.map(sessionKey) ?? [], [scan])
+  const allProjectIds = useMemo(() => scan?.projects.map((project) => project.projectId) ?? [], [scan])
   const allSelected = allIds.length > 0 && allIds.every((id) => selected.has(id))
+  const allProjectsSelected = allProjectIds.length > 0 && allProjectIds.every((id) => selectedProjects.has(id))
 
   const toggle = (id: string): void => {
     setSelected((current) => {
@@ -91,13 +95,27 @@ export function AgentMigrationView() {
     setSelected(allSelected ? new Set() : new Set(allIds))
   }
 
+
+  const toggleProject = (id: string): void => {
+    setSelectedProjects((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleAllProjects = (): void => {
+    setSelectedProjects(allProjectsSelected ? new Set() : new Set(allProjectIds))
+  }
+
   const run = async (dryRun: boolean): Promise<void> => {
-    if (selected.size === 0) return
-    if (!dryRun && !window.confirm(`将迁移选中的 ${selected.size} 条 Codex 会话到当前有风 Buddy。Codex 源数据只读，不会删除任何 Buddy 副本。继续吗？`)) return
+    if (selected.size === 0 && selectedProjects.size === 0) return
+    if (!dryRun && !window.confirm(`将迁移选中的 ${selectedProjects.size} 个 Codex 项目和 ${selected.size} 条 Codex 会话到当前有风 Buddy。Codex 源数据只读，不会删除任何 Buddy 副本。继续吗？`)) return
     setRunningAction(dryRun ? 'preview' : 'migrate')
     setError(undefined)
     try {
-      const next = await migrateAgentSessions({ dryRun, threadIds: [...selected] })
+      const next = await migrateAgentSessions({ dryRun, threadIds: [...selected], projectIds: [...selectedProjects] })
       if (!dryRun) {
         await refresh()
         setReport(next)
@@ -128,13 +146,13 @@ export function AgentMigrationView() {
           <button type="button" className="dshAgentMigrationButton" onClick={() => { void refresh() }} disabled={loading || runningAction !== undefined}>
             {loading ? '正在扫描…' : '重新扫描'}
           </button>
-          <button type="button" className="dshAgentMigrationButton" onClick={() => { void run(true) }} disabled={selected.size === 0 || runningAction !== undefined}>
+          <button type="button" className="dshAgentMigrationButton" onClick={() => { void run(true) }} disabled={(selected.size === 0 && selectedProjects.size === 0) || runningAction !== undefined}>
             {runningAction === 'preview' ? '正在预览…' : '预览迁移'}
           </button>
-          <button type="button" className="dshAgentMigrationButton primary" onClick={() => { void run(false) }} disabled={selected.size === 0 || runningAction !== undefined}>
-            {runningAction === 'migrate' ? '正在迁移…' : `开始迁移（${selected.size}）`}
+          <button type="button" className="dshAgentMigrationButton primary" onClick={() => { void run(false) }} disabled={(selected.size === 0 && selectedProjects.size === 0) || runningAction !== undefined}>
+            {runningAction === 'migrate' ? '正在迁移…' : `开始迁移（${selectedProjects.size} 个项目 · ${selected.size} 条会话）`}
           </button>
-          <span className="dshAgentMigrationHint">只处理 archived=0 且 source=vscode 的 Codex 会话</span>
+          <span className="dshAgentMigrationHint">项目登记全部 Codex 根目录；会话只处理 archived=0 且 source=vscode</span>
         </div>
 
         {error !== undefined ? <div className="dshAgentMigrationError" role="alert">{error}</div> : null}
@@ -161,6 +179,36 @@ export function AgentMigrationView() {
                 这里只提示，不删除任何已迁移副本。
               </div>
             ) : null}
+
+
+            <div className="dshAgentMigrationCard">
+              <div className="dshAgentMigrationCardHead">
+                <div>
+                  <h2>Codex 项目与目录</h2>
+                  <p>每个项目根目录登记为一个 Buddy 工作区；共享目录只登记一次，已有工作区会复用。</p>
+                </div>
+                <span className="dshAgentMigrationProvider"><ProviderGlyph /> Codex</span>
+              </div>
+              <div className="dshAgentMigrationGroup">
+                <div className="dshAgentMigrationGroupHead">
+                  <strong><label><input type="checkbox" checked={allProjectsSelected} onChange={toggleAllProjects} /> 全选项目</label></strong>
+                  <span>已选 {selectedProjects.size} / {scan.projects.length}</span>
+                </div>
+              </div>
+              {scan.projects.map((project) => (
+                <label className="dshAgentMigrationSession" key={project.projectId}>
+                  <input type="checkbox" checked={selectedProjects.has(project.projectId)} onChange={() => toggleProject(project.projectId)} />
+                  <span>
+                    <span className="dshAgentMigrationTitle">{project.name}</span>
+                    <span className="dshAgentMigrationPath">{project.roots.join(' · ') || '没有项目根目录记录'}</span>
+                  </span>
+                  <span className="dshAgentMigrationBadges">
+                    <span className="dshAgentMigrationBadge">{project.sessionCount} 条会话</span>
+                    <span className="dshAgentMigrationBadge">{project.existingWorkspaces} / {project.roots.length} 个工作区</span>
+                  </span>
+                </label>
+              ))}
+            </div>
 
             <div className="dshAgentMigrationCard">
               <div className="dshAgentMigrationCardHead">
@@ -213,6 +261,12 @@ export function AgentMigrationView() {
             <h2>{report.dryRun ? '迁移预览' : '迁移结果'}</h2>
             <ul>{report.summary.map((line) => <li key={line}>{line}</li>)}</ul>
             <div className="dshAgentMigrationReportDetails">
+              {report.projectResults.map((result) => (
+                <div className="dshAgentMigrationResult" key={`project-${result.projectId}`}>
+                  <code>{result.status}</code>
+                  <span title={result.error ?? result.title}>{result.title} · {result.workspaces.length} 个工作区</span>
+                </div>
+              ))}
               {report.results.map((result) => (
                 <div className="dshAgentMigrationResult" key={result.threadId}>
                   <code>{result.status}</code>

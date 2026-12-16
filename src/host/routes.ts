@@ -119,9 +119,14 @@ function parseMigrationRequest(body: Record<string, unknown>): AgentMigrationReq
   if (threadIds !== undefined && (!Array.isArray(threadIds) || threadIds.some((value) => typeof value !== 'string' || value.trim() === ''))) {
     throw Object.assign(new Error('threadIds 必须是非空字符串数组'), { statusCode: 400, code: 'invalid-request' })
   }
+  const projectIds = body.projectIds
+  if (projectIds !== undefined && (!Array.isArray(projectIds) || projectIds.some((value) => typeof value !== 'string' || value.trim() === ''))) {
+    throw Object.assign(new Error('projectIds 必须是非空字符串数组'), { statusCode: 400, code: 'invalid-request' })
+  }
   return {
     ...(dryRun === undefined ? {} : { dryRun }),
     ...(threadIds === undefined ? {} : { threadIds: [...new Set(threadIds.map((value) => String(value).trim()))] }),
+    ...(projectIds === undefined ? {} : { projectIds: [...new Set(projectIds.map((value) => String(value).trim()))] }),
   }
 }
 

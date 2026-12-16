@@ -12,6 +12,8 @@ import type {
   AgentMigrationScan,
   AgentMigrationSessionResult,
   AgentMigrationResultStatus,
+  AgentMigrationProjectResult,
+  AgentMigrationWorkspaceResult,
   AgentProjectView,
   AgentSessionView,
 } from '../contracts.ts'
@@ -53,6 +55,7 @@ interface WorkspaceLike {
 }
 
 interface WorkspaceRegistryLike {
+  list(): readonly WorkspaceLike[]
   create(path: string, title?: string): Promise<WorkspaceLike>
 }
 
@@ -174,6 +177,133 @@ function migrationResult(
   }
 }
 
+
+interface CanonicalProjectRoot {
+  readonly raw: string
+  readonly canonical?: string
+}
+
+interface CanonicalProject {
+  readonly project: CodexProjectRecord
+  readonly roots: readonly CanonicalProjectRoot[]
+}
+
+function workspaceResult(
+  path: string,
+  title: string,
+  status: AgentMigrationWorkspaceResult['status'],
+  error?: string,
+): AgentMigrationWorkspaceResult {
+  return {
+    path,
+    title,
+    status,
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+function projectStatus(workspaces: readonly AgentMigrationWorkspaceResult[]): AgentMigrationProjectResult['status'] {
+  if (workspaces.some((workspace) => workspace.status === 'failed')) return 'failed'
+  const created = workspaces.some((workspace) => workspace.status === 'created')
+  const wouldCreate = workspaces.some((workspace) => workspace.status === 'would-create')
+  const existing = workspaces.some((workspace) => workspace.status === 'existing')
+  if (created && existing) return 'mixed'
+  if (created) return 'created'
+  if (wouldCreate) return 'would-create'
+  if (existing) return 'existing'
+  return 'missing-cwd'
+}
+
+async function canonicalProjects(
+  projects: readonly CodexProjectRecord[],
+): Promise<readonly CanonicalProject[]> {
+  return Promise.all(projects.map(async (project) => ({
+    project,
+    roots: await Promise.all(project.roots.map(async (raw) => {
+      const canonical = await canonicalPath(raw)
+      return canonical === undefined ? { raw } : { raw, canonical }
+    })),
+  })))
+}
+
+function projectRootTitle(
+  project: CodexProjectRecord,
+  canonical: CanonicalProject,
+  canonicalPathValue: string,
+  claimants: readonly string[],
+): string {
+  if (claimants.length > 1) return `${claimants.join('/')} · ${basename(canonicalPathValue)}`
+  const firstCanonical = canonical.roots.find((root) => root.canonical !== undefined)?.canonical
+  return firstCanonical === canonicalPathValue
+    ? project.name
+    : `${project.name} · ${basename(canonicalPathValue)}`
+}
+
+async function migrateProjectWorkspaces(
+  ctx: MigratorContext,
+  projects: readonly CodexProjectRecord[],
+  dryRun: boolean,
+): Promise<readonly AgentMigrationProjectResult[]> {
+  const canonical = await canonicalProjects(projects)
+  const claimants = new Map<string, string[]>()
+  for (const entry of canonical) {
+    for (const root of entry.roots) {
+      if (root.canonical === undefined) continue
+      const names = claimants.get(root.canonical) ?? []
+      if (!names.includes(entry.project.name)) names.push(entry.project.name)
+      claimants.set(root.canonical, names)
+    }
+  }
+  const known = new Set(ctx.workspaceRegistry.list().map((workspace) => workspace.path))
+  const results: AgentMigrationProjectResult[] = []
+  for (const entry of canonical) {
+    const workspaces: AgentMigrationWorkspaceResult[] = []
+    for (const root of entry.roots) {
+      if (root.canonical === undefined) {
+        workspaces.push(workspaceResult(root.raw, entry.project.name, 'missing-cwd', `目录不存在：${root.raw}`))
+        continue
+      }
+      const title = projectRootTitle(entry.project, entry, root.canonical, claimants.get(root.canonical) ?? [entry.project.name])
+      if (known.has(root.canonical)) {
+        workspaces.push(workspaceResult(root.canonical, title, 'existing'))
+        continue
+      }
+      if (dryRun) {
+        known.add(root.canonical)
+        workspaces.push(workspaceResult(root.canonical, title, 'would-create'))
+        continue
+      }
+      try {
+        const workspace = await ctx.workspaceRegistry.create(root.canonical, title)
+        known.add(workspace.path)
+        workspaces.push(workspaceResult(workspace.path, workspace.title, 'created'))
+      } catch (error) {
+        workspaces.push(workspaceResult(root.canonical, title, 'failed', error instanceof Error ? error.message : String(error)))
+      }
+    }
+    results.push({
+      projectId: entry.project.projectId,
+      title: entry.project.name,
+      status: projectStatus(workspaces),
+      workspaces,
+    })
+  }
+  return results
+}
+
+async function ensureSessionWorkspace(
+  ctx: MigratorContext,
+  inventory: CodexInventory,
+  thread: CodexThreadRecord,
+  canonical: string,
+  dryRun: boolean,
+): Promise<WorkspaceLike | undefined> {
+  const existing = ctx.workspaceRegistry.list().find((workspace) => workspace.path === canonical)
+  if (existing !== undefined) return existing
+  if (dryRun) return undefined
+  return ctx.workspaceRegistry.create(canonical, await workspaceTitle(inventory, thread, canonical))
+}
+
 export class AgentMigrationService {
   constructor(
     private readonly ctx: MigratorContext,
@@ -218,10 +348,13 @@ export class AgentMigrationService {
         title: thread.title,
         migratedSessionId: thread.migrationSessionId,
       }))
+    const registeredPaths = new Set(this.ctx.workspaceRegistry.list().map((workspace) => workspace.path))
     const projects: AgentProjectView[] = inventory.projects.map((project) => ({
       projectId: project.projectId,
       name: project.name,
       roots: project.roots,
+      sessionCount: inventory.threads.filter((thread) => thread.projectId === project.projectId).length,
+      existingWorkspaces: project.roots.filter((root) => registeredPaths.has(root)).length,
     }))
     return {
       provider: 'codex',
@@ -248,9 +381,12 @@ export class AgentMigrationService {
     const startedAt = new Date().toISOString()
     const dryRun = request.dryRun === true
     const inventory = readCodexInventory(this.sourceHome)
-    const wanted = request.threadIds === undefined || request.threadIds.length === 0
-      ? undefined
-      : new Set(request.threadIds)
+    const wantedProjects = request.projectIds === undefined ? undefined : new Set(request.projectIds)
+    const selectedProjects = wantedProjects === undefined
+      ? inventory.projects
+      : inventory.projects.filter((project) => wantedProjects.has(project.projectId))
+    const projectResults = await migrateProjectWorkspaces(this.ctx, selectedProjects, dryRun)
+    const wanted = request.threadIds === undefined ? undefined : new Set(request.threadIds)
     const selected = wanted === undefined
       ? inventory.threads
       : inventory.threads.filter((thread) => wanted.has(thread.threadId))
@@ -296,7 +432,8 @@ export class AgentMigrationService {
           } finally {
             await handle.close()
           }
-          const workspace = await this.ctx.workspaceRegistry.create(canonical, await workspaceTitle(inventory, thread, canonical))
+          const workspace = await ensureSessionWorkspace(this.ctx, inventory, thread, canonical, false)
+          if (workspace === undefined) throw new Error('无法登记会话工作区')
           await workspace.attachSession(converted.id)
           results.push(migrationResult(thread, 'created', {
             events: converted.events.length,
@@ -305,8 +442,9 @@ export class AgentMigrationService {
           continue
         }
 
-        await this.ctx.workspaceRegistry.create(canonical, await workspaceTitle(inventory, thread, canonical))
-          .then((workspace) => workspace.attachSession(converted.id))
+        const workspace = await ensureSessionWorkspace(this.ctx, inventory, thread, canonical, false)
+        if (workspace === undefined) throw new Error('无法登记会话工作区')
+        await workspace.attachSession(converted.id)
         const locationPath = existing.location?.path
         if (locationPath === undefined) throw new Error('当前会话存储未提供可更新文件位置')
         const payload = encodedForExisting(converted, locationPath)
@@ -362,6 +500,11 @@ export class AgentMigrationService {
     const created = results.filter((result) => result.status === 'created' || result.status === 'would-create').length
     const updated = results.filter((result) => result.status === 'updated' || result.status === 'would-update').length
     const unchanged = results.filter((result) => result.status === 'unchanged').length
+    const workspaceResults = projectResults.flatMap((project) => project.workspaces)
+    const workspaceCreated = workspaceResults.filter((workspace) => workspace.status === 'created' || workspace.status === 'would-create').length
+    const workspaceExisting = workspaceResults.filter((workspace) => workspace.status === 'existing').length
+    const workspaceSkipped = workspaceResults.filter((workspace) => workspace.status === 'missing-cwd').length
+    const workspaceFailed = workspaceResults.filter((workspace) => workspace.status === 'failed').length
     const skippedStatuses = new Set<AgentMigrationResultStatus>([
       'empty-source', 'missing-cwd', 'live-session',
     ])
@@ -381,7 +524,8 @@ export class AgentMigrationService {
     const newCount = created
     const updateCount = updated
     const summary = [
-      `${dryRun ? '预览' : '本轮'}：新增 ${newCount} / 更新 ${updateCount} / 无变化 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`,
+      `${dryRun ? '预览工作区' : '工作区'}：新增 ${workspaceCreated} / 已有 ${workspaceExisting} / 跳过 ${workspaceSkipped} / 失败 ${workspaceFailed}`,
+      `${dryRun ? '预览会话' : '会话'}：新增 ${newCount} / 更新 ${updateCount} / 无变化 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`,
       stillRunning.length === 0
         ? '仍在 Codex 侧运行的会话 0 条'
         : `仍在 Codex 侧运行的会话 ${stillRunning.length} 条：${stillRunning.map((thread) => thread.title).join('、')}`,
@@ -396,6 +540,8 @@ export class AgentMigrationService {
       startedAt,
       finishedAt,
       counts: { created, updated, unchanged, skipped, failed },
+      workspaceCounts: { created: workspaceCreated, existing: workspaceExisting, skipped: workspaceSkipped, failed: workspaceFailed },
+      projectResults,
       results,
       stillRunning,
       droppedSessions,

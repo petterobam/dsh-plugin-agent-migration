@@ -35,8 +35,10 @@ let ctx
 try {
   const sourceHome = join(sourceRoot, 'codex')
   const projectDir = join(sourceRoot, 'project')
+  const projectOnlyDir = join(sourceRoot, 'project-only')
   await mkdir(sourceHome, { recursive: true })
   await mkdir(projectDir, { recursive: true })
+  await mkdir(projectOnlyDir, { recursive: true })
 
   const state = new DatabaseSync(join(sourceHome, 'state_5.sqlite'))
   state.exec(`
@@ -50,6 +52,8 @@ try {
   `)
   state.prepare('insert into projects values (?, ?, ?)').run('p1', 'Live Services Project', 0)
   state.prepare('insert into project_roots values (?, ?, ?)').run('p1', projectDir, 0)
+  state.prepare('insert into projects values (?, ?, ?)').run('p2', 'Project Without Sessions', 1)
+  state.prepare('insert into project_roots values (?, ?, ?)').run('p2', projectOnlyDir, 0)
   state.prepare('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run('thread-live', 'Live migration', '', '', projectDir, 1, 2, 1000, 2000, 'vscode', 'gpt-5', 'openai', 'p1', 0)
   state.close()
@@ -87,7 +91,7 @@ try {
     workspaceRegistry: ctx.workspaceRegistry,
     sessions: ctx.sessions,
   }, sourceHome, join(sourceRoot, 'home', 'agent-migration', 'state.json'))
-  const report = await service.migrate({ threadIds: ['thread-live'] })
+  const report = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-live'] })
   const id = 'session-thread-live'
   const snapshot = await ctx.sessionPersistence.stat(id)
   if (report.results[0]?.status !== 'created' || snapshot === undefined) {
@@ -96,11 +100,12 @@ try {
   const handle = await ctx.sessionPersistence.open(id, 'read')
   const read = await handle.read()
   await handle.close()
-  const workspace = ctx.workspaceRegistry.list().find((candidate) => candidate.sessionIds.includes(id))
-  if (read.events.length < 10 || workspace === undefined) {
-    throw new Error(`live services verification failed: events=${read.events.length}, workspace=${String(workspace !== undefined)}`)
+  const workspaces = ctx.workspaceRegistry.list()
+  const workspace = workspaces.find((candidate) => candidate.sessionIds.includes(id))
+  if (read.events.length < 10 || workspace === undefined || workspaces.length !== 2) {
+    throw new Error(`live services verification failed: events=${read.events.length}, workspaces=${workspaces.length}, sessionWorkspace=${String(workspace !== undefined)}`)
   }
-  console.log(`verify-agent-migration-live-services: ${appPath}, events=${read.events.length}, workspace=${workspace.path}`)
+  console.log(`verify-agent-migration-live-services: ${appPath}, events=${read.events.length}, workspaces=${workspaces.length}, sessionWorkspace=${workspace.path}`)
 } finally {
   await ctx?.fiber.dispose()
   await rm(sourceRoot, { recursive: true, force: true })
