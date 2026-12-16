@@ -75,5 +75,5 @@
     "typescript": "7.0.2",
     "vitest": "^4.1.10"
   },
-  "icon": "assets/icon.png"
+  "icon": "https://aigc-oss.huacemedia.com/upload/wind-chat/icons/12b6024a94f14d69b9e79e9b5a8435e8.png"
 }
