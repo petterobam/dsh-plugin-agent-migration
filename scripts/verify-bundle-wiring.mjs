@@ -1,0 +1,15 @@
+import { readFile } from 'node:fs/promises'
+
+const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+if (pkg.dsh?.wind?.pluginType !== 'tool') throw new Error('agent migration must be an official tool')
+if (pkg.dsh?.wind?.pluginId !== 'agent-migration') throw new Error('plugin id must be agent-migration')
+if (pkg.dsh?.wind?.skillGroup !== undefined) throw new Error('official tool must not declare a skillGroup')
+if (pkg.dsh?.client?.platform !== 'web') throw new Error('client platform must be web')
+if (pkg.exports?.['./client']?.default !== './lib/client.js') throw new Error('missing client export')
+if (!patch.includes('name: dsh-plugin-agent-migration')) throw new Error('cordis patch must insert dsh-plugin-agent-migration')
+const client = await readFile(new URL('../src/client/index.ts', import.meta.url), 'utf8')
+if (!client.includes("'desktop.agent-migration.view'")) throw new Error('client must register the official tool panel slot')
+const host = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8')
+if (!host.includes("'sessionPersistence'") || !host.includes("'workspaceRegistry'")) throw new Error('host must use live Buddy services')
+console.log('[dsh-plugin-agent-migration] bundle wiring ok')

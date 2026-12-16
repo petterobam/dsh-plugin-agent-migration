@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="72" y1="48" x2="440" y2="464" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F47A4E"/>
+      <stop offset="1" stop-color="#B83A28"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="154" y1="154" x2="358" y2="342" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF8F2"/>
+      <stop offset="1" stop-color="#FFE6D7"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#bg)"/>
+  <path d="M112 226c-22 15-35 39-35 66M400 292c0-27-13-51-35-66" fill="none" stroke="#FFE9DF" stroke-width="30" stroke-linecap="round" opacity=".8"/>
+  <rect x="134" y="138" width="244" height="188" rx="42" fill="url(#screen)" stroke="#5A2119" stroke-width="14"/>
+  <circle cx="194" cy="226" r="13" fill="#B83A28"/>
+  <circle cx="256" cy="226" r="13" fill="#B83A28"/>
+  <circle cx="318" cy="226" r="13" fill="#B83A28"/>
+  <path d="M206 342v36M306 342v36M170 386h172" stroke="#5A2119" stroke-width="20" stroke-linecap="round"/>
+  <path d="M71 249l42-37M71 249l42 37M441 249l-42-37M441 249l-42 37" stroke="#FFF8F2" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M208 278h96" stroke="#E56943" stroke-width="14" stroke-linecap="round"/>
+</svg>

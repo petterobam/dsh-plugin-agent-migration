@@ -1,0 +1,9 @@
+# Official tool plugin. The Desktop shell owns the permanent “三方 Agent 管理”
+# row inside the More menu and the install guidance shown before this bundle is
+# installed or enabled.
+- insert:
+    - id: agent-migration
+      name: dsh-plugin-agent-migration
+      inject:
+        - webServer
+      config: {}
