@@ -30,5 +30,47 @@ export function apply(ctx: Context): void {
 
 export { AgentMigrationService, agentMigrationStatePath, resolveApplicationHome } from './migration/migrator.ts'
 export { readCodexInventory, readCodexThreadContent, resolveCodexHome } from './codex/inventory.ts'
-export { convertCodexThread, hasModelVisibleContent, validateConvertedThread } from './migration/convert.ts'
+export { convertCodexThread, validateConvertedThread } from './migration/convert.ts'
+export {
+  buildNormalizedSession,
+  hasModelVisibleContent,
+  validateConvertedSession,
+  type ConvertedAgentSession,
+  type DshSessionEvent,
+  type DshSessionHeader,
+} from './migration/session.ts'
+export {
+  DOUBAO_SOURCE_CRITERION,
+  parseDoubaoAssignment,
+  readDoubaoInventory,
+  type DoubaoAgentRecord,
+  type DoubaoInventory,
+  type DoubaoSessionRecord,
+} from './doubao/inventory.ts'
+export { convertDoubaoSession } from './doubao/convert.ts'
+export {
+  WORKBUDDY_SOURCE_CRITERION,
+  readWorkBuddyInventory,
+  type WorkBuddyInventory,
+  type WorkBuddySessionRecord,
+} from './workbuddy/inventory.ts'
+export { convertWorkBuddySession, extractWorkBuddyUserText } from './workbuddy/convert.ts'
+export { createAgentProviderContext } from './providers/contexts.ts'
+export {
+  isAgentProviderId,
+  migrationSessionId,
+  providerLabel,
+  providerStateFileName,
+  resolveCodexSourceHome,
+  resolveDoubaoWorkSourceHome,
+  resolveProviderSourceHome,
+  resolveWorkBuddySourceHome,
+} from './providers/registry.ts'
+export type {
+  AgentProviderContext,
+  AgentProviderInventoryData,
+  AgentProviderProjectRecord,
+  AgentProviderSessionLoad,
+  AgentProviderSessionRecord,
+} from './providers/types.ts'
 export * from './contracts.ts'

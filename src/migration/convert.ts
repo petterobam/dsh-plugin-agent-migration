@@ -1,30 +1,15 @@
 /** Convert Codex projected thread items into a deterministic DSH v4 session log. */
 
 import type { CodexItemRecord, CodexThreadRecord, CodexTurnRecord } from '../codex/inventory.ts'
+import {
+  hasModelVisibleContent,
+  validateConvertedSession,
+  type ConvertedAgentSession,
+  type DshSessionEvent,
+  type DshSessionHeader,
+} from './session.ts'
 
-export interface DshSessionHeader {
-  readonly version: 4
-  readonly id: string
-  readonly createdAt: number
-  readonly cwd: string
-  readonly isSeeded: false
-  readonly delegationDepth: 0
-  readonly agentPreset: 'wind-buddy'
-}
-
-export interface DshSessionEvent {
-  readonly type: string
-  readonly seq: number
-  readonly time: number
-  readonly data: Record<string, unknown>
-  readonly surfaceOp?: 'append' | 'replace'
-}
-
-export interface ConvertedCodexThread {
-  readonly id: string
-  readonly header: DshSessionHeader
-  readonly events: readonly DshSessionEvent[]
-}
+export type ConvertedCodexThread = ConvertedAgentSession
 
 type JsonRecord = Record<string, unknown>
 
@@ -318,24 +303,9 @@ export function convertCodexThread(
   return { id, header, events }
 }
 
-/** True when the converted log contains user/assistant/tool material worth importing. */
-export function hasModelVisibleContent(events: readonly DshSessionEvent[]): boolean {
-  return events.some((event) => event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'tool/call')
-}
+export { hasModelVisibleContent }
 
-/** Validate the invariants the session persistence read path relies on most heavily. */
+/** Compatibility wrapper for the original Codex-only API. */
 export function validateConvertedThread(converted: ConvertedCodexThread): void {
-  if (converted.header.id !== converted.id || converted.header.version !== 4) {
-    throw new Error('invalid session header')
-  }
-  for (let index = 0; index < converted.events.length; index++) {
-    const event = converted.events[index]!
-    if (event.seq !== index) throw new Error(`non-contiguous event sequence at ${index}: ${event.seq}`)
-    if (!Number.isFinite(event.time) || event.time <= 0) throw new Error(`invalid event timestamp at ${index}`)
-    if (event.data === null || typeof event.data !== 'object' || Array.isArray(event.data)) {
-      throw new Error(`invalid event data at ${index}`)
-    }
-  }
-  const serialized = JSON.stringify(converted.events)
-  if (serialized === undefined) throw new Error('event log is not JSON serializable')
+  validateConvertedSession(converted)
 }

@@ -10,6 +10,7 @@ import {
   type AgentMigrationRequest,
 } from '../contracts.ts'
 import type { AgentMigrationService } from '../migration/migrator.ts'
+import { isAgentProviderId } from '../providers/registry.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const loopback = new BlockList()
@@ -110,7 +111,11 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-function parseMigrationRequest(body: Record<string, unknown>): AgentMigrationRequest {
+export function parseMigrationRequest(body: Record<string, unknown>): AgentMigrationRequest {
+  const provider = body.provider
+  if (provider !== undefined && !isAgentProviderId(provider)) {
+    throw Object.assign(new Error('provider 必须是 codex、workbuddy 或 doubao-work'), { statusCode: 400, code: 'invalid-provider' })
+  }
   const dryRun = body.dryRun
   if (dryRun !== undefined && typeof dryRun !== 'boolean') {
     throw Object.assign(new Error('dryRun 必须是布尔值'), { statusCode: 400, code: 'invalid-request' })
@@ -124,6 +129,7 @@ function parseMigrationRequest(body: Record<string, unknown>): AgentMigrationReq
     throw Object.assign(new Error('projectIds 必须是非空字符串数组'), { statusCode: 400, code: 'invalid-request' })
   }
   return {
+    ...(provider === undefined ? {} : { provider }),
     ...(dryRun === undefined ? {} : { dryRun }),
     ...(threadIds === undefined ? {} : { threadIds: [...new Set(threadIds.map((value) => String(value).trim()))] }),
     ...(projectIds === undefined ? {} : { projectIds: [...new Set(projectIds.map((value) => String(value).trim()))] }),

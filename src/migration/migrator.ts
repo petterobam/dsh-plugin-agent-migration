@@ -1,4 +1,4 @@
-/** Migration orchestration over the live DSH workspace/session services. */
+/** Multi-provider migration orchestration over live DSH workspace/session services. */
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -6,32 +6,38 @@ import { copyFile, mkdir, readFile, realpath, rename, stat, writeFile } from 'no
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
-import type {
-  AgentMigrationReport,
-  AgentMigrationRequest,
-  AgentMigrationScan,
-  AgentMigrationSessionResult,
-  AgentMigrationResultStatus,
-  AgentMigrationProjectResult,
-  AgentMigrationWorkspaceResult,
-  AgentProjectView,
-  AgentSessionView,
+import {
+  AGENT_PROVIDER_IDS,
+  type AgentMigrationProjectResult,
+  type AgentMigrationReport,
+  type AgentMigrationRequest,
+  type AgentMigrationResultStatus,
+  type AgentMigrationScan,
+  type AgentMigrationSessionResult,
+  type AgentMigrationWorkspaceResult,
+  type AgentProjectView,
+  type AgentProviderId,
+  type AgentProviderScan,
+  type AgentSessionView,
 } from '../contracts.ts'
+import { createAgentProviderContext } from '../providers/contexts.ts'
 import {
-  CODEX_SOURCE_CRITERION,
-  readCodexInventory,
-  readCodexThreadContent,
-  resolveCodexHome,
-  type CodexInventory,
-  type CodexProjectRecord,
-  type CodexThreadRecord,
-} from '../codex/inventory.ts'
+  isAgentProviderId,
+  migrationSessionId as sessionIdFor,
+  providerLabel,
+  providerStateFileName,
+  resolveProviderSourceHome,
+} from '../providers/registry.ts'
+import type {
+  AgentProviderInventoryData,
+  AgentProviderProjectRecord,
+  AgentProviderSessionRecord,
+} from '../providers/types.ts'
 import {
-  convertCodexThread,
   hasModelVisibleContent,
-  validateConvertedThread,
-  type ConvertedCodexThread,
-} from './convert.ts'
+  validateConvertedSession,
+  type ConvertedAgentSession,
+} from './session.ts'
 
 interface PersistenceSnapshotLike {
   readonly location?: { readonly path?: string }
@@ -43,9 +49,15 @@ interface SessionHandleLike {
   close(): Promise<void>
 }
 
+interface SessionReadHandleLike {
+  read(): Promise<{ readonly events: readonly unknown[] }>
+  close(): Promise<void>
+}
+
 interface SessionPersistenceLike {
   stat(id: string): Promise<PersistenceSnapshotLike | undefined>
   create(header: unknown): Promise<SessionHandleLike>
+  open?(id: string, access: 'read'): Promise<SessionReadHandleLike>
 }
 
 interface WorkspaceLike {
@@ -87,14 +99,11 @@ export function resolveApplicationHome(env: NodeJS.ProcessEnv = process.env): st
   return configured === undefined || configured === '' ? join(homedir(), '.windchat') : configured
 }
 
-export function agentMigrationStatePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(resolveApplicationHome(env), 'agent-migration', 'codex-state.json')
-}
-
-function projectOfThread(inventory: CodexInventory, thread: CodexThreadRecord): CodexProjectRecord | undefined {
-  return thread.projectId === undefined
-    ? undefined
-    : inventory.projects.find((project) => project.projectId === thread.projectId)
+export function agentMigrationStatePath(
+  env: NodeJS.ProcessEnv = process.env,
+  provider: AgentProviderId = 'codex',
+): string {
+  return join(resolveApplicationHome(env), 'agent-migration', providerStateFileName(provider))
 }
 
 async function canonicalPath(path: string): Promise<string | undefined> {
@@ -106,15 +115,7 @@ async function canonicalPath(path: string): Promise<string | undefined> {
   }
 }
 
-async function workspaceTitle(inventory: CodexInventory, thread: CodexThreadRecord, canonical: string): Promise<string> {
-  const project = projectOfThread(inventory, thread)
-  if (project === undefined) return basename(canonical) || canonical
-  const firstRoot = project.roots[0]
-  const firstCanonical = firstRoot === undefined ? undefined : await canonicalPath(firstRoot)
-  return firstCanonical === canonical ? project.name : `${project.name} · ${basename(canonical)}`
-}
-
-function eventBody(converted: ConvertedCodexThread, compressed: boolean): Buffer {
+function eventBody(converted: ConvertedAgentSession, compressed: boolean): Buffer {
   const physicalHeader = { type: 'session', ...converted.header }
   const header = `${JSON.stringify(physicalHeader)}\n`
   const body = `${converted.events.map((event) => JSON.stringify(event)).join('\n')}\n`
@@ -125,8 +126,35 @@ function eventBody(converted: ConvertedCodexThread, compressed: boolean): Buffer
   ])
 }
 
-function encodedForExisting(converted: ConvertedCodexThread, locationPath: string): Buffer {
+function encodedForExisting(converted: ConvertedAgentSession, locationPath: string): Buffer {
   return eventBody(converted, locationPath.endsWith('.zstd'))
+}
+
+/**
+ * Compare the stored logical event log instead of raw compressed bytes: the
+ * persistence backend writes zstd frames with its own framing options, so byte
+ * equality would report false updates for sessions this plugin just created.
+ */
+async function storedSessionMatches(
+  persistence: SessionPersistenceLike,
+  converted: ConvertedAgentSession,
+  locationPath: string,
+): Promise<boolean> {
+  if (typeof persistence.open === 'function') {
+    try {
+      const handle = await persistence.open(converted.id, 'read')
+      try {
+        const stored = await handle.read()
+        return JSON.stringify(stored.events) === JSON.stringify(converted.events)
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      // Fall back to raw byte comparison when a read handle cannot be opened.
+    }
+  }
+  const payload = encodedForExisting(converted, locationPath)
+  return sha256(payload) === sha256(await readFile(locationPath))
 }
 
 function sha256(bytes: Buffer): string {
@@ -164,19 +192,19 @@ async function replaceExistingArtifact(path: string, payload: Buffer): Promise<v
 }
 
 function migrationResult(
-  thread: CodexThreadRecord,
+  provider: AgentProviderId,
+  session: AgentProviderSessionRecord,
   status: AgentMigrationResultStatus,
   extra: Omit<AgentMigrationSessionResult, 'threadId' | 'migrationSessionId' | 'title' | 'status'> = {},
 ): AgentMigrationSessionResult {
   return {
-    threadId: thread.threadId,
-    migrationSessionId: `session-${thread.threadId}`,
-    title: thread.title,
+    threadId: session.threadId,
+    migrationSessionId: sessionIdFor(provider, session.threadId),
+    title: session.title,
     status,
     ...extra,
   }
 }
-
 
 interface CanonicalProjectRoot {
   readonly raw: string
@@ -184,7 +212,7 @@ interface CanonicalProjectRoot {
 }
 
 interface CanonicalProject {
-  readonly project: CodexProjectRecord
+  readonly project: AgentProviderProjectRecord
   readonly roots: readonly CanonicalProjectRoot[]
 }
 
@@ -215,7 +243,7 @@ function projectStatus(workspaces: readonly AgentMigrationWorkspaceResult[]): Ag
 }
 
 async function canonicalProjects(
-  projects: readonly CodexProjectRecord[],
+  projects: readonly AgentProviderProjectRecord[],
 ): Promise<readonly CanonicalProject[]> {
   return Promise.all(projects.map(async (project) => ({
     project,
@@ -227,7 +255,7 @@ async function canonicalProjects(
 }
 
 function projectRootTitle(
-  project: CodexProjectRecord,
+  project: AgentProviderProjectRecord,
   canonical: CanonicalProject,
   canonicalPathValue: string,
   claimants: readonly string[],
@@ -239,9 +267,25 @@ function projectRootTitle(
     : `${project.name} · ${basename(canonicalPathValue)}`
 }
 
+async function registeredCanonicalPaths(ctx: MigratorContext): Promise<ReadonlySet<string>> {
+  const paths = new Set<string>()
+  for (const workspace of ctx.workspaceRegistry.list()) {
+    paths.add(await canonicalPath(workspace.path) ?? workspace.path)
+  }
+  return paths
+}
+
+async function findWorkspace(ctx: MigratorContext, canonical: string): Promise<WorkspaceLike | undefined> {
+  for (const workspace of ctx.workspaceRegistry.list()) {
+    if (workspace.path === canonical) return workspace
+    if (await canonicalPath(workspace.path) === canonical) return workspace
+  }
+  return undefined
+}
+
 async function migrateProjectWorkspaces(
   ctx: MigratorContext,
-  projects: readonly CodexProjectRecord[],
+  projects: readonly AgentProviderProjectRecord[],
   dryRun: boolean,
 ): Promise<readonly AgentMigrationProjectResult[]> {
   const canonical = await canonicalProjects(projects)
@@ -254,7 +298,7 @@ async function migrateProjectWorkspaces(
       claimants.set(root.canonical, names)
     }
   }
-  const known = new Set(ctx.workspaceRegistry.list().map((workspace) => workspace.path))
+  const known = new Set(await registeredCanonicalPaths(ctx))
   const results: AgentMigrationProjectResult[] = []
   for (const entry of canonical) {
     const workspaces: AgentMigrationWorkspaceResult[] = []
@@ -275,7 +319,7 @@ async function migrateProjectWorkspaces(
       }
       try {
         const workspace = await ctx.workspaceRegistry.create(root.canonical, title)
-        known.add(workspace.path)
+        known.add(await canonicalPath(workspace.path) ?? workspace.path)
         workspaces.push(workspaceResult(workspace.path, workspace.title, 'created'))
       } catch (error) {
         workspaces.push(workspaceResult(root.canonical, title, 'failed', error instanceof Error ? error.message : String(error)))
@@ -291,96 +335,200 @@ async function migrateProjectWorkspaces(
   return results
 }
 
+async function sessionWorkspaceTitle(
+  project: AgentProviderProjectRecord | undefined,
+  canonical: string,
+): Promise<string> {
+  if (project === undefined) return basename(canonical) || canonical
+  const firstRoot = project.roots[0]
+  const firstCanonical = firstRoot === undefined ? undefined : await canonicalPath(firstRoot)
+  return firstCanonical === canonical ? project.name : `${project.name} · ${basename(canonical)}`
+}
+
 async function ensureSessionWorkspace(
   ctx: MigratorContext,
-  inventory: CodexInventory,
-  thread: CodexThreadRecord,
+  inventory: AgentProviderInventoryData,
+  session: AgentProviderSessionRecord,
   canonical: string,
   dryRun: boolean,
 ): Promise<WorkspaceLike | undefined> {
-  const existing = ctx.workspaceRegistry.list().find((workspace) => workspace.path === canonical)
+  const existing = await findWorkspace(ctx, canonical)
   if (existing !== undefined) return existing
   if (dryRun) return undefined
-  return ctx.workspaceRegistry.create(canonical, await workspaceTitle(inventory, thread, canonical))
+  const project = session.projectId === undefined
+    ? undefined
+    : inventory.projects.find((candidate) => candidate.projectId === session.projectId)
+  return ctx.workspaceRegistry.create(canonical, await sessionWorkspaceTitle(project, canonical))
 }
 
-export class AgentMigrationService {
-  constructor(
-    private readonly ctx: MigratorContext,
-    private readonly sourceHome: string = resolveCodexHome(),
-    private readonly statePath: string = agentMigrationStatePath(),
-  ) {}
+function effectiveSkipReason(session: AgentProviderSessionRecord): string | undefined {
+  if (session.skipReason !== undefined) return session.skipReason
+  if (!session.contentAvailable) return '未找到可迁移的本地会话正文'
+  if (session.cwd === '') return '未找到会话关联的项目目录'
+  return undefined
+}
 
-  async scan(): Promise<AgentMigrationScan> {
-    const inventory = readCodexInventory(this.sourceHome)
-    const previous = await loadState(this.statePath)
-    const sessions: AgentSessionView[] = []
-    for (const thread of inventory.threads) {
-      const migrationSessionId = `session-${thread.threadId}`
-      let migrated: AgentSessionView['migrated'] = 'new'
-      try {
-        migrated = await this.ctx.sessionPersistence.stat(migrationSessionId) === undefined ? 'new' : 'existing'
-      } catch {
-        migrated = 'unavailable'
-      }
-      const project = projectOfThread(inventory, thread)
-      sessions.push({
-        threadId: thread.threadId,
-        migrationSessionId,
-        title: thread.title,
-        cwd: thread.cwd,
-        ...(thread.projectId === undefined ? {} : { projectId: thread.projectId }),
-        projectName: project?.name ?? basename(thread.cwd) ?? thread.cwd,
-        createdAtMs: thread.createdAtMs,
-        updatedAtMs: thread.updatedAtMs,
-        ...(thread.model === undefined ? {} : { model: thread.model }),
-        ...(thread.modelProvider === undefined ? {} : { modelProvider: thread.modelProvider }),
-        running: thread.runningTurns > 0,
-        runningTurns: thread.runningTurns,
-        migrated,
-      })
-    }
-    const current = new Set(sessions.map((session) => session.threadId))
-    const droppedSessions = Object.values(previous.threads)
-      .filter((thread) => !current.has(thread.threadId))
-      .map((thread) => ({
-        threadId: thread.threadId,
-        title: thread.title,
-        migratedSessionId: thread.migrationSessionId,
-      }))
-    const registeredPaths = new Set(this.ctx.workspaceRegistry.list().map((workspace) => workspace.path))
-    const projects: AgentProjectView[] = inventory.projects.map((project) => ({
+async function scanProvider(
+  ctx: MigratorContext,
+  context: ReturnType<typeof createAgentProviderContext>,
+  statePath: string,
+): Promise<AgentProviderScan> {
+  const inventory = context.inventory
+  const previous = await loadState(statePath)
+  const registered = await registeredCanonicalPaths(ctx)
+
+  const projects: AgentProjectView[] = await Promise.all(inventory.projects.map(async (project) => {
+    const canonicalRoots = await Promise.all(project.roots.map(async (root) => await canonicalPath(root) ?? root))
+    return {
       projectId: project.projectId,
       name: project.name,
       roots: project.roots,
-      sessionCount: inventory.threads.filter((thread) => thread.projectId === project.projectId).length,
-      existingWorkspaces: project.roots.filter((root) => registeredPaths.has(root)).length,
+      sessionCount: inventory.sessions.filter((session) => session.projectId === project.projectId).length,
+      existingWorkspaces: canonicalRoots.filter((root) => registered.has(root)).length,
+    }
+  }))
+
+  const sessions: AgentSessionView[] = []
+  for (const session of inventory.sessions) {
+    const migrationSessionId = sessionIdFor(inventory.provider, session.threadId)
+    let migrated: AgentSessionView['migrated'] = 'new'
+    try {
+      migrated = await ctx.sessionPersistence.stat(migrationSessionId) === undefined ? 'new' : 'existing'
+    } catch {
+      migrated = 'unavailable'
+    }
+    const skipReason = effectiveSkipReason(session)
+    const migratable = session.contentAvailable && session.cwd !== '' && skipReason === undefined
+    sessions.push({
+      threadId: session.threadId,
+      migrationSessionId,
+      title: session.title,
+      cwd: session.cwd,
+      ...(session.projectId === undefined ? {} : { projectId: session.projectId }),
+      projectName: session.projectName,
+      createdAtMs: session.createdAtMs,
+      updatedAtMs: session.updatedAtMs,
+      ...(session.model === undefined ? {} : { model: session.model }),
+      ...(session.modelProvider === undefined ? {} : { modelProvider: session.modelProvider }),
+      running: session.running,
+      runningTurns: session.runningTurns,
+      migrated,
+      migratable,
+      ...(skipReason === undefined ? {} : { skipReason }),
+    })
+  }
+
+  const current = new Set(inventory.sessions.map((session) => session.threadId))
+  const droppedSessions = Object.values(previous.threads)
+    .filter((thread) => !current.has(thread.threadId))
+    .map((thread) => ({
+      threadId: thread.threadId,
+      title: thread.title,
+      migratedSessionId: thread.migrationSessionId,
     }))
+
+  return {
+    provider: inventory.provider,
+    providerLabel: inventory.providerLabel,
+    availability: inventory.availability,
+    statusMessage: inventory.statusMessage,
+    sourceHome: inventory.sourceHome,
+    criterion: inventory.criterion,
+    description: inventory.description,
+    ...(inventory.notice === undefined ? {} : { notice: inventory.notice }),
+    projects,
+    sessions,
+    unsupportedSessions: inventory.unsupportedSessions,
+    counts: {
+      projects: projects.length,
+      unarchivedSessions: sessions.length,
+      migratableSessions: sessions.filter((session) => session.migratable).length,
+      runningSessions: sessions.filter((session) => session.running).length,
+      migratedSessions: sessions.filter((session) => session.migrated === 'existing').length,
+      pendingSessions: sessions.filter((session) => session.migrated === 'new' && session.migratable).length,
+      skippedSessions: sessions.filter((session) => !session.migratable).length,
+      droppedSessions: droppedSessions.length,
+    },
+    droppedSessions,
+  }
+}
+
+export interface AgentMigrationServiceConfig {
+  readonly defaultProvider?: AgentProviderId
+  readonly sourceHomes?: Partial<Record<AgentProviderId, string>>
+  readonly statePaths?: Partial<Record<AgentProviderId, string>>
+  readonly env?: NodeJS.ProcessEnv
+}
+
+export class AgentMigrationService {
+  private readonly ctx: MigratorContext
+  private readonly defaultProvider: AgentProviderId
+  private readonly sourceHomes: Partial<Record<AgentProviderId, string>>
+  private readonly statePaths: Partial<Record<AgentProviderId, string>>
+  private readonly env: NodeJS.ProcessEnv
+
+  constructor(ctx: MigratorContext, config?: AgentMigrationServiceConfig)
+  constructor(ctx: MigratorContext, sourceHome?: string, statePath?: string, defaultProvider?: AgentProviderId)
+  constructor(
+    ctx: MigratorContext,
+    configOrSourceHome?: AgentMigrationServiceConfig | string,
+    legacyStatePath?: string,
+    legacyProvider: AgentProviderId = 'codex',
+  ) {
+    this.ctx = ctx
+    if (typeof configOrSourceHome === 'object' && configOrSourceHome !== null) {
+      this.defaultProvider = configOrSourceHome.defaultProvider ?? 'codex'
+      this.sourceHomes = { ...(configOrSourceHome.sourceHomes ?? {}) }
+      this.statePaths = { ...(configOrSourceHome.statePaths ?? {}) }
+      this.env = configOrSourceHome.env ?? process.env
+    } else {
+      this.defaultProvider = legacyProvider
+      this.sourceHomes = configOrSourceHome === undefined ? {} : { [legacyProvider]: configOrSourceHome }
+      this.statePaths = legacyStatePath === undefined ? {} : { [legacyProvider]: legacyStatePath }
+      this.env = process.env
+    }
+  }
+
+  private sourceHomeFor(provider: AgentProviderId): string {
+    const override = this.sourceHomes[provider]
+    if (override !== undefined) return override
+    return resolveProviderSourceHome(provider, this.env)
+  }
+
+  private statePathFor(provider: AgentProviderId): string {
+    const override = this.statePaths[provider]
+    if (override !== undefined) return override
+    return agentMigrationStatePath(this.env, provider)
+  }
+
+  async scan(): Promise<AgentMigrationScan> {
+    const providers: AgentProviderScan[] = []
+    for (const provider of AGENT_PROVIDER_IDS) {
+      const sourceHome = this.sourceHomeFor(provider)
+      const context = createAgentProviderContext(provider, sourceHome)
+      providers.push(await scanProvider(this.ctx, context, this.statePathFor(provider)))
+    }
     return {
-      provider: 'codex',
-      providerLabel: 'Codex',
       generatedAt: new Date().toISOString(),
-      sourceHome: inventory.sourceHome,
+      targetHome: resolveApplicationHome(this.env),
       appHomeVariable: 'DSH_HOME',
-      criterion: CODEX_SOURCE_CRITERION,
-      projects,
-      sessions,
-      counts: {
-        projects: projects.length,
-        unarchivedSessions: sessions.length,
-        runningSessions: sessions.filter((session) => session.running).length,
-        migratedSessions: sessions.filter((session) => session.migrated === 'existing').length,
-        pendingSessions: sessions.filter((session) => session.migrated === 'new').length,
-        droppedSessions: droppedSessions.length,
-      },
-      droppedSessions,
+      providers,
     }
   }
 
   async migrate(request: AgentMigrationRequest = {}): Promise<AgentMigrationReport> {
+    const requestedProvider: unknown = request.provider ?? this.defaultProvider
+    if (!isAgentProviderId(requestedProvider)) {
+      throw Object.assign(new Error('未知的迁移来源'), { statusCode: 400, code: 'invalid-provider' })
+    }
+    const provider = requestedProvider
+    const label = providerLabel(provider)
     const startedAt = new Date().toISOString()
     const dryRun = request.dryRun === true
-    const inventory = readCodexInventory(this.sourceHome)
+    const sourceHome = this.sourceHomeFor(provider)
+    const statePath = this.statePathFor(provider)
+    const context = createAgentProviderContext(provider, sourceHome)
+    const inventory = context.inventory
     const wantedProjects = request.projectIds === undefined ? undefined : new Set(request.projectIds)
     const selectedProjects = wantedProjects === undefined
       ? inventory.projects
@@ -388,38 +536,53 @@ export class AgentMigrationService {
     const projectResults = await migrateProjectWorkspaces(this.ctx, selectedProjects, dryRun)
     const wanted = request.threadIds === undefined ? undefined : new Set(request.threadIds)
     const selected = wanted === undefined
-      ? inventory.threads
-      : inventory.threads.filter((thread) => wanted.has(thread.threadId))
+      ? inventory.sessions
+      : inventory.sessions.filter((session) => wanted.has(session.threadId))
     const results: AgentMigrationSessionResult[] = []
 
-    for (const thread of selected) {
-      const content = readCodexThreadContent(inventory, thread.threadId)
-      if (content === undefined) {
-        results.push(migrationResult(thread, 'failed', { error: '会话已不在固定口径内' }))
+    for (const session of selected) {
+      const migrationId = sessionIdFor(provider, session.threadId)
+      if (!session.contentAvailable) {
+        results.push(migrationResult(provider, session, 'empty-source', {
+          error: session.skipReason ?? '未找到可迁移的本地会话正文',
+        }))
         continue
       }
-      let converted: ConvertedCodexThread
+      const canonical = session.cwd === '' ? undefined : await canonicalPath(session.cwd)
+      if (canonical === undefined) {
+        results.push(migrationResult(provider, session, 'missing-cwd', {
+          error: session.skipReason ?? (session.cwd === '' ? '未找到会话关联的项目目录' : `目录不存在：${session.cwd}`),
+        }))
+        continue
+      }
+      const loaded = context.loadSession(session.threadId)
+      if (loaded.kind === 'empty') {
+        results.push(migrationResult(provider, session, 'empty-source', {
+          error: loaded.reason ?? '会话没有可迁移内容',
+        }))
+        continue
+      }
+      let converted: ConvertedAgentSession
       try {
-        converted = convertCodexThread(thread, content.items, content.turns)
-        validateConvertedThread(converted)
+        converted = loaded.converted
+        if (converted.id !== migrationId) throw new Error('会话标识与来源不匹配')
+        validateConvertedSession(converted)
       } catch (error) {
-        results.push(migrationResult(thread, 'invalid', { error: error instanceof Error ? error.message : String(error) }))
+        results.push(migrationResult(provider, session, 'invalid', {
+          error: error instanceof Error ? error.message : String(error),
+        }))
         continue
       }
       if (!hasModelVisibleContent(converted.events)) {
-        results.push(migrationResult(thread, 'empty-source', { events: converted.events.length }))
+        results.push(migrationResult(provider, session, 'empty-source', { events: converted.events.length }))
         continue
       }
-      const canonical = await canonicalPath(thread.cwd)
-      if (canonical === undefined) {
-        results.push(migrationResult(thread, 'missing-cwd', { error: `目录不存在：${thread.cwd}` }))
-        continue
-      }
+
       try {
         const existing = await this.ctx.sessionPersistence.stat(converted.id)
         if (existing === undefined) {
           if (dryRun) {
-            results.push(migrationResult(thread, 'would-create', {
+            results.push(migrationResult(provider, session, 'would-create', {
               events: converted.events.length,
               workspacePath: canonical,
             }))
@@ -432,69 +595,67 @@ export class AgentMigrationService {
           } finally {
             await handle.close()
           }
-          const workspace = await ensureSessionWorkspace(this.ctx, inventory, thread, canonical, false)
+          const workspace = await ensureSessionWorkspace(this.ctx, inventory, session, canonical, false)
           if (workspace === undefined) throw new Error('无法登记会话工作区')
           await workspace.attachSession(converted.id)
-          results.push(migrationResult(thread, 'created', {
+          results.push(migrationResult(provider, session, 'created', {
             events: converted.events.length,
             workspacePath: canonical,
           }))
           continue
         }
 
-        const workspace = await ensureSessionWorkspace(this.ctx, inventory, thread, canonical, false)
+        const workspace = await ensureSessionWorkspace(this.ctx, inventory, session, canonical, false)
         if (workspace === undefined) throw new Error('无法登记会话工作区')
         await workspace.attachSession(converted.id)
         const locationPath = existing.location?.path
         if (locationPath === undefined) throw new Error('当前会话存储未提供可更新文件位置')
-        const payload = encodedForExisting(converted, locationPath)
-        const currentBytes = await readFile(locationPath)
-        if (sha256(payload) === sha256(currentBytes)) {
-          results.push(migrationResult(thread, 'unchanged', {
+        if (await storedSessionMatches(this.ctx.sessionPersistence, converted, locationPath)) {
+          results.push(migrationResult(provider, session, 'unchanged', {
             events: converted.events.length,
             workspacePath: canonical,
           }))
           continue
         }
         if (dryRun) {
-          results.push(migrationResult(thread, 'would-update', {
+          results.push(migrationResult(provider, session, 'would-update', {
             events: converted.events.length,
             workspacePath: canonical,
           }))
           continue
         }
         if (this.ctx.sessions?.get(converted.id) !== undefined) {
-          results.push(migrationResult(thread, 'live-session', {
+          results.push(migrationResult(provider, session, 'live-session', {
             events: converted.events.length,
             workspacePath: canonical,
             error: '该会话正在 Buddy 中打开；关闭会话后再同步内容',
           }))
           continue
         }
-        await replaceExistingArtifact(locationPath, payload)
-        results.push(migrationResult(thread, 'updated', {
+        await replaceExistingArtifact(locationPath, encodedForExisting(converted, locationPath))
+        results.push(migrationResult(provider, session, 'updated', {
           events: converted.events.length,
           workspacePath: canonical,
         }))
       } catch (error) {
-        results.push(migrationResult(thread, 'failed', {
+        results.push(migrationResult(provider, session, 'failed', {
           events: converted.events.length,
           error: error instanceof Error ? error.message : String(error),
         }))
       }
     }
 
-    const previous = await loadState(this.statePath)
+    const previous = await loadState(statePath)
     if (!dryRun) {
-      const threads: PersistedMigrationState['threads'] = Object.fromEntries(inventory.threads.map((thread) => [
-        thread.threadId,
+      const threads: PersistedMigrationState['threads'] = Object.fromEntries(inventory.sessions.map((session) => [
+        session.threadId,
         {
-          threadId: thread.threadId,
-          migrationSessionId: `session-${thread.threadId}`,
-          title: thread.title,
+          threadId: session.threadId,
+          migrationSessionId: sessionIdFor(provider, session.threadId),
+          title: session.title,
         },
       ]))
-      await saveState(this.statePath, { version: 1, lastRunAt: new Date().toISOString(), threads })
+      await saveState(statePath, { version: 1, lastRunAt: new Date().toISOString(), threads })
     }
     const finishedAt = new Date().toISOString()
     const created = results.filter((result) => result.status === 'created' || result.status === 'would-create').length
@@ -505,15 +666,16 @@ export class AgentMigrationService {
     const workspaceExisting = workspaceResults.filter((workspace) => workspace.status === 'existing').length
     const workspaceSkipped = workspaceResults.filter((workspace) => workspace.status === 'missing-cwd').length
     const workspaceFailed = workspaceResults.filter((workspace) => workspace.status === 'failed').length
-    const skippedStatuses = new Set<AgentMigrationResultStatus>([
-      'empty-source', 'missing-cwd', 'live-session',
-    ])
+    const skippedStatuses = new Set<AgentMigrationResultStatus>(['empty-source', 'missing-cwd', 'live-session'])
     const skipped = results.filter((result) => skippedStatuses.has(result.status)).length
     const failed = results.filter((result) => result.status === 'invalid' || result.status === 'failed').length
-    const stillRunning = inventory.threads
-      .filter((thread) => thread.runningTurns > 0)
-      .map((thread) => ({ threadId: thread.threadId, title: thread.title }))
-    const current = new Set(inventory.threads.map((thread) => thread.threadId))
+    const emptySource = results.filter((result) => result.status === 'empty-source').length
+    const missingCwd = results.filter((result) => result.status === 'missing-cwd').length
+    const liveSessions = results.filter((result) => result.status === 'live-session').length
+    const stillRunning = inventory.sessions
+      .filter((session) => session.running)
+      .map((session) => ({ threadId: session.threadId, title: session.title }))
+    const current = new Set(inventory.sessions.map((session) => session.threadId))
     const droppedSessions = Object.values(previous.threads)
       .filter((thread) => !current.has(thread.threadId))
       .map((thread) => ({
@@ -521,21 +683,23 @@ export class AgentMigrationService {
         title: thread.title,
         migratedSessionId: thread.migrationSessionId,
       }))
-    const newCount = created
-    const updateCount = updated
     const summary = [
       `${dryRun ? '预览工作区' : '工作区'}：新增 ${workspaceCreated} / 已有 ${workspaceExisting} / 跳过 ${workspaceSkipped} / 失败 ${workspaceFailed}`,
-      `${dryRun ? '预览会话' : '会话'}：新增 ${newCount} / 更新 ${updateCount} / 无变化 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`,
+      `${dryRun ? '预览会话' : '会话'}：新增 ${created} / 更新 ${updated} / 无变化 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`,
+      ...(skipped > 0
+        ? [`跳过原因：无有效内容 ${emptySource} / 目录缺失 ${missingCwd} / Buddy 中正在打开 ${liveSessions}`]
+        : []),
       stillRunning.length === 0
-        ? '仍在 Codex 侧运行的会话 0 条'
-        : `仍在 Codex 侧运行的会话 ${stillRunning.length} 条：${stillRunning.map((thread) => thread.title).join('、')}`,
+        ? `仍在 ${label} 侧运行的会话 0 条`
+        : `仍在 ${label} 侧运行的会话 ${stillRunning.length} 条：${stillRunning.map((session) => session.title).join('、')}`,
       droppedSessions.length === 0
         ? '口径外会话 0 条'
         : `口径外会话 ${droppedSessions.length} 条（已迁移副本保留，不删除）`,
       ...(!dryRun && created > 0 ? ['已新增会话；完全退出并重新打开有风 Buddy 后可在侧边栏看到'] : []),
     ]
     return {
-      provider: 'codex',
+      provider,
+      providerLabel: label,
       dryRun,
       startedAt,
       finishedAt,

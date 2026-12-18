@@ -7,9 +7,13 @@ export const AGENT_MIGRATION_ROUTES = {
   migrate: `${AGENT_MIGRATION_API_PREFIX}/migrate`,
 } as const
 
-export type AgentProviderId = 'codex'
+export const AGENT_PROVIDER_IDS = ['codex', 'workbuddy', 'doubao-work'] as const
 
-export type MigratedSessionState = 'new' | 'existing' | 'empty-source' | 'unavailable'
+export type AgentProviderId = typeof AGENT_PROVIDER_IDS[number]
+
+export type AgentProviderAvailability = 'ready' | 'no-data' | 'not-installed' | 'unavailable'
+
+export type MigratedSessionState = 'new' | 'existing' | 'unavailable'
 
 export interface AgentProjectView {
   readonly projectId: string
@@ -33,23 +37,38 @@ export interface AgentSessionView {
   readonly running: boolean
   readonly runningTurns: number
   readonly migrated: MigratedSessionState
+  readonly migratable: boolean
+  readonly skipReason?: string
 }
 
-export interface AgentMigrationScan {
+export interface AgentUnsupportedSessionView {
+  readonly threadId: string
+  readonly title: string
+  readonly reason: string
+  readonly cwd?: string
+  readonly updatedAtMs?: number
+}
+
+export interface AgentProviderScan {
   readonly provider: AgentProviderId
   readonly providerLabel: string
-  readonly generatedAt: string
+  readonly availability: AgentProviderAvailability
+  readonly statusMessage: string
   readonly sourceHome: string
-  readonly appHomeVariable: 'DSH_HOME'
   readonly criterion: string
+  readonly description: string
+  readonly notice?: string
   readonly projects: readonly AgentProjectView[]
   readonly sessions: readonly AgentSessionView[]
+  readonly unsupportedSessions: readonly AgentUnsupportedSessionView[]
   readonly counts: {
     readonly projects: number
     readonly unarchivedSessions: number
+    readonly migratableSessions: number
     readonly runningSessions: number
     readonly migratedSessions: number
     readonly pendingSessions: number
+    readonly skippedSessions: number
     readonly droppedSessions: number
   }
   readonly droppedSessions: readonly {
@@ -59,7 +78,15 @@ export interface AgentMigrationScan {
   }[]
 }
 
+export interface AgentMigrationScan {
+  readonly generatedAt: string
+  readonly targetHome: string
+  readonly appHomeVariable: 'DSH_HOME'
+  readonly providers: readonly AgentProviderScan[]
+}
+
 export interface AgentMigrationRequest {
+  readonly provider?: AgentProviderId
   readonly dryRun?: boolean
   readonly threadIds?: readonly string[]
   readonly projectIds?: readonly string[]
@@ -87,7 +114,6 @@ export interface AgentMigrationSessionResult {
   readonly error?: string
 }
 
-
 export type AgentMigrationWorkspaceStatus = 'created' | 'existing' | 'would-create' | 'missing-cwd' | 'failed'
 
 export interface AgentMigrationWorkspaceResult {
@@ -109,6 +135,7 @@ export interface AgentMigrationProjectResult {
 
 export interface AgentMigrationReport {
   readonly provider: AgentProviderId
+  readonly providerLabel: string
   readonly dryRun: boolean
   readonly startedAt: string
   readonly finishedAt: string

@@ -2,7 +2,7 @@
 /** End-to-end smoke against the installed Buddy Host runtime, using an isolated temp home. */
 
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -30,16 +30,12 @@ const SessionStore = (await load('dsh-session')).default
 const JsonlSessionPersistence = await load('dsh-session-persistence-jsonl')
 const WorkspaceRegistry = (await load('dsh-workspace')).default
 
-const sourceRoot = await mkdtemp(join(tmpdir(), 'agent-migration-live-services-'))
-let ctx
-try {
-  const sourceHome = join(sourceRoot, 'codex')
-  const projectDir = join(sourceRoot, 'project')
-  const projectOnlyDir = join(sourceRoot, 'project-only')
+const root = await mkdtemp(join(tmpdir(), 'agent-migration-live-services-'))
+
+async function buildCodexFixture(sourceHome, projectDir, projectOnlyDir) {
   await mkdir(sourceHome, { recursive: true })
   await mkdir(projectDir, { recursive: true })
   await mkdir(projectOnlyDir, { recursive: true })
-
   const state = new DatabaseSync(join(sourceHome, 'state_5.sqlite'))
   state.exec(`
     create table projects (id text primary key, name text not null, position integer not null);
@@ -77,36 +73,154 @@ try {
   history.prepare('insert into thread_items values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run('thread-live', 't1', 'i2', 1, 1300, JSON.stringify({ text: 'world' }), 'agentMessage', 1300, 1300)
   history.close()
+}
+
+async function buildWorkBuddyFixture(sourceHome, projectDir) {
+  await mkdir(join(sourceHome, 'projects', 'tmp-project'), { recursive: true })
+  await mkdir(projectDir, { recursive: true })
+  const database = new DatabaseSync(join(sourceHome, 'workbuddy.db'))
+  database.exec(`
+    create table spaces (
+      id text primary key, name text, primary_folder_path text, create_folder_path text,
+      sort_order integer, status text, deleted_at integer
+    );
+    create table space_folders (space_id text, path text, sort_order integer);
+    create table sessions (
+      id text primary key, cwd text, title text, custom_title text, status text,
+      created_at integer, updated_at integer, last_activity_at integer, deleted_at integer,
+      model text, transport text, conversation_origin text, space_id text, project_id text
+    );
+  `)
+  database.prepare('insert into spaces values (?, ?, ?, ?, ?, ?, ?)')
+    .run('space-live', 'WorkBuddy Live Project', projectDir, '', 0, 'active', -1)
+  database.prepare('insert into space_folders values (?, ?, ?)').run('space-live', projectDir, 0)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-live', projectDir, 'WorkBuddy live session', '', 'completed', 1700000000, 1700000100, 1700000100, -1, 'wb-model', 'local', null, 'space-live', null)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-cloud', '', 'WorkBuddy cloud session', '', 'active', 1700000000, 1700000100, 1700000100, -1, null, 'cloud', 'teams', null, null)
+  database.close()
+  await writeFile(join(sourceHome, 'projects', 'tmp-project', 'wb-live.jsonl'), [
+    JSON.stringify({ type: 'message', role: 'user', timestamp: 1700000002, content: [{ type: 'text', text: '<system-reminder>hidden</system-reminder><user_query>请迁移 WorkBuddy 会话</user_query>' }] }),
+    JSON.stringify({ type: 'reasoning', timestamp: 1700000003, content: [], rawContent: [{ type: 'text', text: '先看目录' }] }),
+    JSON.stringify({ type: 'function_call', timestamp: 1700000004, callId: 'call-wb', name: 'Bash', arguments: { command: 'ls' } }),
+    JSON.stringify({ type: 'function_call_result', timestamp: 1700000005, callId: 'call-wb', name: 'Bash', status: 'completed', output: 'README.md' }),
+    JSON.stringify({ type: 'message', role: 'assistant', timestamp: 1700000006, content: [{ type: 'text', text: 'WorkBuddy 迁移完成。' }] }),
+  ].join('\n') + '\n', 'utf8')
+}
+
+async function buildDoubaoFixture(sourceHome, projectDir) {
+  await mkdir(projectDir, { recursive: true })
+  const profileDir = join(sourceHome, 'Default')
+  const agentDir = join(profileDir, '.doubaowork', 'agent_mode', 'workspace', '.sessions', 'conv-live', 'agents', 'agent-main', 'system')
+  await mkdir(agentDir, { recursive: true })
+  await mkdir(join(profileDir, 'saman_shell_db_storage'), { recursive: true })
+  await writeFile(join(agentDir, 'assignment.md'), [
+    '# Assignment',
+    '- Agent ID: agent-main',
+    '- Role: main',
+    '- Created: 2026-12-18T10:40:13.066Z',
+    '',
+    '## [2026-12-18T10:40:13.066Z] 需求',
+    '请迁移豆包工作 Agent 模式会话',
+    '',
+  ].join('\n'), 'utf8')
+  await writeFile(join(agentDir, 'trajectory.jsonl'), [
+    JSON.stringify({ role: 'assistant', tool_calls: [{ id: 'call-db', type: 'function', function: { name: 'Bash', arguments: { command: 'ls' } } }] }),
+    JSON.stringify({ role: 'tool', tool_call_id: 'call-db', content: 'file-a' }),
+    JSON.stringify({ role: 'assistant', content: '豆包工作迁移完成。' }),
+  ].join('\n') + '\n', 'utf8')
+  await writeFile(join(profileDir, 'saman_shell_db_storage', '000003.log'), [
+    'noise',
+    JSON.stringify({ entriesBySandboxId: { sandbox: { conversationId: 'conv-live', profile: { cwd: projectDir, createdAtMs: 1766000000000 } } } }),
+    'noise',
+  ].join('\n'), 'utf8')
+}
+
+let ctx
+try {
+  const codexHome = join(root, 'codex')
+  const workbuddyHome = join(root, 'workbuddy')
+  const doubaoHome = join(root, 'doubaowork')
+  const codexProject = join(root, 'workbuddy-demo', 'codex-project')
+  const codexProjectOnly = join(root, 'codex-project-only')
+  const workbuddyProject = join(root, 'workbuddy-project')
+  const doubaoProject = join(root, 'doubao-project')
+  await buildCodexFixture(codexHome, codexProject, codexProjectOnly)
+  await buildWorkBuddyFixture(workbuddyHome, workbuddyProject)
+  await buildDoubaoFixture(doubaoHome, doubaoProject)
 
   ctx = new Context()
   await ctx.plugin(Storage)
-  await ctx.plugin(StorageJson, { root: join(sourceRoot, 'storage') })
+  await ctx.plugin(StorageJson, { root: join(root, 'runtime', 'storage') })
   await ctx.plugin(StorageDomain, { backend: 'json' })
   await ctx.plugin(SessionStore)
-  await ctx.plugin(JsonlSessionPersistence, { root: join(sourceRoot, 'sessions'), compression: 'zstd' })
+  await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'runtime', 'sessions'), compression: 'zstd' })
   await ctx.plugin(WorkspaceRegistry)
 
+  const appHome = join(root, 'runtime', 'home')
+  const stateDir = join(appHome, 'agent-migration')
   const service = new AgentMigrationService({
     sessionPersistence: ctx.sessionPersistence,
     workspaceRegistry: ctx.workspaceRegistry,
     sessions: ctx.sessions,
-  }, sourceHome, join(sourceRoot, 'home', 'agent-migration', 'state.json'))
-  const report = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-live'] })
-  const id = 'session-thread-live'
-  const snapshot = await ctx.sessionPersistence.stat(id)
-  if (report.results[0]?.status !== 'created' || snapshot === undefined) {
-    throw new Error(`migration did not create a persisted session: ${JSON.stringify(report.results[0])}`)
+  }, {
+    sourceHomes: { codex: codexHome, workbuddy: workbuddyHome, 'doubao-work': doubaoHome },
+    statePaths: {
+      codex: join(stateDir, 'codex-state.json'),
+      workbuddy: join(stateDir, 'workbuddy-state.json'),
+      'doubao-work': join(stateDir, 'doubao-work-state.json'),
+    },
+    env: { DSH_HOME: appHome },
+  })
+
+  const scan = await service.scan()
+  if (scan.targetHome !== appHome) throw new Error(`scan targetHome mismatch: ${scan.targetHome}`)
+  const expected = [
+    { provider: 'codex', sessionId: 'session-thread-live', threadId: 'thread-live', minEvents: 10 },
+    { provider: 'workbuddy', sessionId: 'session-workbuddy-wb-live', threadId: 'wb-live', minEvents: 10 },
+    { provider: 'doubao-work', sessionId: 'session-doubao-conv-live', threadId: 'conv-live', minEvents: 10 },
+  ]
+  for (const provider of scan.providers) {
+    if (provider.availability !== 'ready') {
+      throw new Error(`provider ${provider.provider} not ready: ${provider.statusMessage}`)
+    }
   }
-  const handle = await ctx.sessionPersistence.open(id, 'read')
-  const read = await handle.read()
-  await handle.close()
-  const workspaces = ctx.workspaceRegistry.list()
-  const workspace = workspaces.find((candidate) => candidate.sessionIds.includes(id))
-  if (read.events.length < 10 || workspace === undefined || workspaces.length !== 2) {
-    throw new Error(`live services verification failed: events=${read.events.length}, workspaces=${workspaces.length}, sessionWorkspace=${String(workspace !== undefined)}`)
+
+  const verified = []
+  for (const entry of expected) {
+    const providerScan = scan.providers.find((candidate) => candidate.provider === entry.provider)
+    if (!providerScan?.sessions.some((session) => session.threadId === entry.threadId && session.migratable)) {
+      throw new Error(`scan did not expose migratable session ${entry.threadId} for ${entry.provider}`)
+    }
+    const preview = await service.migrate({ provider: entry.provider, dryRun: true })
+    if (preview.results.find((result) => result.threadId === entry.threadId)?.status !== 'would-create') {
+      throw new Error(`dry-run did not report would-create for ${entry.provider}: ${JSON.stringify(preview.results)}`)
+    }
+    const report = await service.migrate({ provider: entry.provider })
+    const result = report.results.find((candidate) => candidate.threadId === entry.threadId)
+    if (result?.status !== 'created' || result.migrationSessionId !== entry.sessionId) {
+      throw new Error(`migration did not create ${entry.sessionId}: ${JSON.stringify(report.results)}`)
+    }
+    const snapshot = await ctx.sessionPersistence.stat(entry.sessionId)
+    if (snapshot === undefined) throw new Error(`persisted session missing: ${entry.sessionId}`)
+    const handle = await ctx.sessionPersistence.open(entry.sessionId, 'read')
+    const read = await handle.read()
+    await handle.close()
+    if (read.events.length < entry.minEvents) {
+      throw new Error(`${entry.provider} persisted too few events: ${read.events.length}`)
+    }
+    const workspace = ctx.workspaceRegistry.list().find((candidate) => candidate.sessionIds.includes(entry.sessionId))
+    if (workspace === undefined) throw new Error(`${entry.provider} session did not attach to a workspace`)
+    const again = await service.migrate({ provider: entry.provider })
+    const rerun = again.results.find((candidate) => candidate.threadId === entry.threadId)
+    if (rerun?.status !== 'unchanged') {
+      throw new Error(`${entry.provider} second migrate was not idempotent: ${JSON.stringify(rerun)}`)
+    }
+    verified.push(`${entry.provider}:${entry.sessionId}:events=${read.events.length}:workspace=${workspace.path}`)
   }
-  console.log(`verify-agent-migration-live-services: ${appPath}, events=${read.events.length}, workspaces=${workspaces.length}, sessionWorkspace=${workspace.path}`)
+  console.log(`verify-agent-migration-live-services: ${appPath}`)
+  for (const line of verified) console.log(`  ${line}`)
 } finally {
   await ctx?.fiber.dispose()
-  await rm(sourceRoot, { recursive: true, force: true })
+  await rm(root, { recursive: true, force: true })
 }

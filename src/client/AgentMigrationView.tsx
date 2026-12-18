@@ -1,6 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { AgentMigrationReport, AgentMigrationScan, AgentSessionView } from '../contracts.ts'
+import type {
+  AgentMigrationProjectResult,
+  AgentMigrationReport,
+  AgentMigrationResultStatus,
+  AgentMigrationScan,
+  AgentMigrationWorkspaceResult,
+  AgentProviderAvailability,
+  AgentProviderId,
+  AgentProviderScan,
+  AgentSessionView,
+} from '../contracts.ts'
 import { migrateAgentSessions, scanAgentSources } from './api.ts'
+
+interface ProviderSelection {
+  readonly sessions: Set<string>
+  readonly projects: Set<string>
+}
+
+type SelectionMap = Partial<Record<AgentProviderId, ProviderSelection>>
 
 function dateLabel(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '时间未知'
@@ -12,23 +29,122 @@ function dateLabel(value: number): string {
   }).format(new Date(value))
 }
 
-function stateLabel(session: AgentSessionView): string {
-  if (session.migrated === 'new') return '待迁移'
+function availabilityLabel(value: AgentProviderAvailability): string {
+  switch (value) {
+    case 'ready':
+      return '已识别'
+    case 'no-data':
+      return '暂无可迁移数据'
+    case 'not-installed':
+      return '未检测到'
+    case 'unavailable':
+      return '读取失败'
+  }
+}
+
+function sessionStateLabel(session: AgentSessionView): string {
+  if (!session.migratable) return '不可迁移'
   if (session.migrated === 'existing') return '已迁移'
-  return '状态未知'
+  if (session.migrated === 'unavailable') return '状态不可用'
+  return '待迁移'
+}
+
+function resultStatusLabel(status: AgentMigrationResultStatus): string {
+  switch (status) {
+    case 'created':
+      return '已新增'
+    case 'updated':
+      return '已更新'
+    case 'unchanged':
+      return '无变化'
+    case 'would-create':
+      return '将新增'
+    case 'would-update':
+      return '将更新'
+    case 'empty-source':
+      return '无有效内容'
+    case 'missing-cwd':
+      return '目录不存在'
+    case 'live-session':
+      return '运行中跳过'
+    case 'invalid':
+      return '数据无效'
+    case 'failed':
+      return '失败'
+  }
+}
+
+function projectStatusLabel(status: AgentMigrationProjectResult['status']): string {
+  switch (status) {
+    case 'created':
+      return '已新增工作区'
+    case 'existing':
+      return '工作区已存在'
+    case 'mixed':
+      return '部分新增'
+    case 'would-create':
+      return '将新增工作区'
+    case 'missing-cwd':
+      return '目录不存在'
+    case 'failed':
+      return '失败'
+  }
+}
+
+function workspaceStatusLabel(status: AgentMigrationWorkspaceResult['status']): string {
+  switch (status) {
+    case 'created':
+      return '已登记'
+    case 'existing':
+      return '已有'
+    case 'would-create':
+      return '将登记'
+    case 'missing-cwd':
+      return '目录不存在'
+    case 'failed':
+      return '失败'
+  }
+}
+
+function providerInitial(provider: AgentProviderId): string {
+  switch (provider) {
+    case 'codex':
+      return 'C'
+    case 'workbuddy':
+      return 'W'
+    case 'doubao-work':
+      return 'D'
+  }
 }
 
 function sessionKey(session: AgentSessionView): string {
   return session.threadId
 }
 
-function selectedDefaults(scan: AgentMigrationScan): Set<string> {
-  return new Set(scan.sessions.filter((session) => session.migrated === 'new').map(sessionKey))
+function defaultsForProvider(provider: AgentProviderScan): ProviderSelection {
+  return {
+    sessions: new Set(provider.sessions.filter((session) => session.migratable && session.migrated === 'new').map(sessionKey)),
+    projects: new Set(provider.projects.map((project) => project.projectId)),
+  }
 }
 
-function groupedSessions(scan: AgentMigrationScan): ReadonlyArray<{ readonly name: string; readonly sessions: readonly AgentSessionView[] }> {
+function defaultsForScan(scan: AgentMigrationScan): SelectionMap {
+  return Object.fromEntries(scan.providers.map((provider) => [provider.provider, defaultsForProvider(provider)])) as SelectionMap
+}
+
+function chooseInitialProvider(scan: AgentMigrationScan): AgentProviderId {
+  return scan.providers.find((provider) => provider.availability === 'ready' && provider.counts.pendingSessions > 0)?.provider
+    ?? scan.providers.find((provider) => provider.availability === 'ready')?.provider
+    ?? scan.providers[0]?.provider
+    ?? 'codex'
+}
+
+function groupedSessions(provider: AgentProviderScan): ReadonlyArray<{
+  readonly name: string
+  readonly sessions: readonly AgentSessionView[]
+}> {
   const groups = new Map<string, AgentSessionView[]>()
-  for (const session of scan.sessions) {
+  for (const session of provider.sessions) {
     const bucket = groups.get(session.projectName) ?? []
     bucket.push(session)
     groups.set(session.projectName, bucket)
@@ -38,33 +154,43 @@ function groupedSessions(scan: AgentMigrationScan): ReadonlyArray<{ readonly nam
     .map(([name, sessions]) => ({ name, sessions }))
 }
 
-function ProviderGlyph() {
+function ProviderMark({ provider }: { readonly provider: AgentProviderId }) {
+  return <span className={`dshAgentMigrationProviderMark ${provider}`} aria-hidden="true">{providerInitial(provider)}</span>
+}
+
+function StatCard({ label, value, hint }: { readonly label: string; readonly value: number; readonly hint?: string }) {
   return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
-      <rect x="2.4" y="3" width="11.2" height="8.2" rx="2" />
-      <path d="M5 14h6M8 11.2V14M5.2 6.3h.1M8 6.3h.1M10.8 6.3h.1" strokeLinecap="round" />
-    </svg>
+    <div className="dshAgentMigrationStat">
+      <span className="dshAgentMigrationStatLabel">{label}</span>
+      <strong>{value}</strong>
+      {hint === undefined ? null : <span className="dshAgentMigrationStatHint">{hint}</span>}
+    </div>
   )
 }
 
 export function AgentMigrationView() {
   const [scan, setScan] = useState<AgentMigrationScan>()
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [selectedProjects, setSelectedProjects] = useState<Set<string>>(new Set())
+  const [activeProvider, setActiveProvider] = useState<AgentProviderId>()
+  const [selections, setSelections] = useState<SelectionMap>({})
   const [loading, setLoading] = useState(true)
   const [runningAction, setRunningAction] = useState<'preview' | 'migrate'>()
   const [error, setError] = useState<string>()
   const [report, setReport] = useState<AgentMigrationReport>()
+  const [confirming, setConfirming] = useState(false)
 
-  const refresh = async (): Promise<void> => {
+  const refresh = async (clearReport = true): Promise<void> => {
     setLoading(true)
     setError(undefined)
     try {
       const next = await scanAgentSources()
       setScan(next)
-      setSelected(selectedDefaults(next))
-      setSelectedProjects(new Set(next.projects.map((project) => project.projectId)))
-      setReport(undefined)
+      setSelections(defaultsForScan(next))
+      setActiveProvider((current) => {
+        if (current !== undefined && next.providers.some((provider) => provider.provider === current)) return current
+        return chooseInitialProvider(next)
+      })
+      setConfirming(false)
+      if (clearReport) setReport(undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -76,52 +202,103 @@ export function AgentMigrationView() {
     void refresh()
   }, [])
 
-  const groups = useMemo(() => scan === undefined ? [] : groupedSessions(scan), [scan])
-  const allIds = useMemo(() => scan?.sessions.map(sessionKey) ?? [], [scan])
-  const allProjectIds = useMemo(() => scan?.projects.map((project) => project.projectId) ?? [], [scan])
-  const allSelected = allIds.length > 0 && allIds.every((id) => selected.has(id))
-  const allProjectsSelected = allProjectIds.length > 0 && allProjectIds.every((id) => selectedProjects.has(id))
+  const active = useMemo(
+    () => scan?.providers.find((provider) => provider.provider === activeProvider)
+      ?? scan?.providers.find((provider) => provider.availability === 'ready')
+      ?? scan?.providers[0],
+    [scan, activeProvider],
+  )
+  const selection = useMemo<ProviderSelection>(() => {
+    if (active === undefined) return { sessions: new Set(), projects: new Set() }
+    return selections[active.provider] ?? { sessions: new Set(), projects: new Set() }
+  }, [active, selections])
+  const groups = useMemo(() => active === undefined ? [] : groupedSessions(active), [active])
+  const selectableIds = useMemo(
+    () => active?.sessions.filter((session) => session.migratable).map(sessionKey) ?? [],
+    [active],
+  )
+  const allProjectIds = useMemo(() => active?.projects.map((project) => project.projectId) ?? [], [active])
+  const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selection.sessions.has(id))
+  const allProjectsSelected = allProjectIds.length > 0 && allProjectIds.every((id) => selection.projects.has(id))
+  const hasSelection = selection.sessions.size > 0 || selection.projects.size > 0
+  const selectedProjectCount = selection.projects.size
+  const selectedSessionCount = selection.sessions.size
+  const confirmSummary = selectedProjectCount > 0 && selectedSessionCount > 0
+    ? `登记 ${selectedProjectCount} 个项目工作区，并迁移 ${selectedSessionCount} 条会话`
+    : selectedProjectCount > 0
+      ? `只登记 ${selectedProjectCount} 个项目工作区，不迁移会话`
+      : `迁移 ${selectedSessionCount} 条会话，并按需登记对应工作区`
 
-  const toggle = (id: string): void => {
-    setSelected((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
+  const updateSelection = (provider: AgentProviderId, change: (current: ProviderSelection) => ProviderSelection): void => {
+    setSelections((current) => {
+      const previous = current[provider] ?? { sessions: new Set(), projects: new Set() }
+      return { ...current, [provider]: change(previous) }
     })
   }
 
-  const toggleAll = (): void => {
-    setSelected(allSelected ? new Set() : new Set(allIds))
+  const toggleSession = (session: AgentSessionView): void => {
+    if (active === undefined || !session.migratable) return
+    setConfirming(false)
+    updateSelection(active.provider, (current) => {
+      const next = new Set(current.sessions)
+      if (next.has(session.threadId)) next.delete(session.threadId)
+      else next.add(session.threadId)
+      return { ...current, sessions: next }
+    })
   }
 
+  const toggleAllSessions = (): void => {
+    if (active === undefined) return
+    setConfirming(false)
+    updateSelection(active.provider, (current) => ({
+      ...current,
+      sessions: allSelected ? new Set() : new Set(selectableIds),
+    }))
+  }
 
-  const toggleProject = (id: string): void => {
-    setSelectedProjects((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
+  const toggleProject = (projectId: string): void => {
+    if (active === undefined) return
+    setConfirming(false)
+    updateSelection(active.provider, (current) => {
+      const next = new Set(current.projects)
+      if (next.has(projectId)) next.delete(projectId)
+      else next.add(projectId)
+      return { ...current, projects: next }
     })
   }
 
   const toggleAllProjects = (): void => {
-    setSelectedProjects(allProjectsSelected ? new Set() : new Set(allProjectIds))
+    if (active === undefined) return
+    setConfirming(false)
+    updateSelection(active.provider, (current) => ({
+      ...current,
+      projects: allProjectsSelected ? new Set() : new Set(allProjectIds),
+    }))
   }
 
-  const run = async (dryRun: boolean): Promise<void> => {
-    if (selected.size === 0 && selectedProjects.size === 0) return
-    if (!dryRun && !window.confirm(`将迁移选中的 ${selectedProjects.size} 个 Codex 项目和 ${selected.size} 条 Codex 会话到当前有风 Buddy。Codex 源数据只读，不会删除任何 Buddy 副本。继续吗？`)) return
+  const selectProvider = (provider: AgentProviderId): void => {
+    setActiveProvider(provider)
+    setReport(undefined)
+    setError(undefined)
+    setConfirming(false)
+  }
+
+  const execute = async (dryRun: boolean): Promise<void> => {
+    if (active === undefined || !hasSelection) return
     setRunningAction(dryRun ? 'preview' : 'migrate')
     setError(undefined)
+    setConfirming(false)
     try {
-      const next = await migrateAgentSessions({ dryRun, threadIds: [...selected], projectIds: [...selectedProjects] })
+      const next = await migrateAgentSessions({
+        provider: active.provider,
+        dryRun,
+        threadIds: [...selection.sessions],
+        projectIds: [...selection.projects],
+      })
       if (!dryRun) {
-        await refresh()
-        setReport(next)
-      } else {
-        setReport(next)
+        await refresh(false)
       }
+      setReport(next)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -129,154 +306,402 @@ export function AgentMigrationView() {
     }
   }
 
+  const requestRun = (dryRun: boolean): void => {
+    if (active === undefined || !hasSelection) return
+    if (dryRun) {
+      void execute(true)
+      return
+    }
+    setError(undefined)
+    setConfirming(true)
+  }
+
   return (
     <section className="dshAgentMigration" aria-label="三方 Agent 管理">
       <header className="dshAgentMigrationHero">
-        <p className="dshAgentMigrationKicker">THIRD-PARTY AGENT IMPORT</p>
-        <h1>三方 Agent 管理</h1>
-        <p className="dshAgentMigrationIntro">
-          将其他 Agent 中未归档的项目和交互会话迁移到当前有风 Buddy。源数据只读，迁移使用当前应用的
-          <code> DSH_HOME </code>
-          和实时工作区服务，不写入固定的 <code>~/.windchat</code> 路径。
-        </p>
+        <div className="dshAgentMigrationHeroTop">
+          <div>
+            <p className="dshAgentMigrationKicker">官方工具 · 仅本地处理</p>
+            <h1>三方 Agent 管理</h1>
+            <p className="dshAgentMigrationLead">
+              只读扫描本机第三方 Agent，将未归档项目和会话迁移到当前有风 Buddy。目标目录使用应用导出的 <code>DSH_HOME</code>，兼容正式版、Beta 版和自定义 home。
+            </p>
+          </div>
+          <button
+            className="dshAgentMigrationRefresh"
+            type="button"
+            onClick={() => void refresh()}
+            disabled={loading || runningAction !== undefined}
+          >
+            {loading ? '扫描中…' : '重新扫描'}
+          </button>
+        </div>
+        <div className="dshAgentMigrationHeroMeta">
+          <span className="dshAgentMigrationPill">本地处理 · 不上传会话内容</span>
+          <span className="dshAgentMigrationTargetMeta">
+            {scan?.appHomeVariable ?? 'DSH_HOME'} <code>{scan?.targetHome ?? '读取中…'}</code>
+          </span>
+        </div>
       </header>
 
       <div className="dshAgentMigrationBody">
-        <div className="dshAgentMigrationToolbar">
-          <button type="button" className="dshAgentMigrationButton" onClick={() => { void refresh() }} disabled={loading || runningAction !== undefined}>
-            {loading ? '正在扫描…' : '重新扫描'}
-          </button>
-          <button type="button" className="dshAgentMigrationButton" onClick={() => { void run(true) }} disabled={(selected.size === 0 && selectedProjects.size === 0) || runningAction !== undefined}>
-            {runningAction === 'preview' ? '正在预览…' : '预览迁移'}
-          </button>
-          <button type="button" className="dshAgentMigrationButton primary" onClick={() => { void run(false) }} disabled={(selected.size === 0 && selectedProjects.size === 0) || runningAction !== undefined}>
-            {runningAction === 'migrate' ? '正在迁移…' : `开始迁移（${selectedProjects.size} 个项目 · ${selected.size} 条会话）`}
-          </button>
-          <span className="dshAgentMigrationHint">项目登记全部 Codex 根目录；会话只处理 archived=0 且 source=vscode</span>
-        </div>
-
-        {error !== undefined ? <div className="dshAgentMigrationError" role="alert">{error}</div> : null}
-
-        {scan !== undefined ? (
-          <>
-            <div className="dshAgentMigrationStats">
-              <div className="dshAgentMigrationStat"><strong>{scan.counts.projects}</strong><span>Codex 项目</span></div>
-              <div className="dshAgentMigrationStat"><strong>{scan.counts.unarchivedSessions}</strong><span>口径内会话</span></div>
-              <div className="dshAgentMigrationStat"><strong>{scan.counts.pendingSessions}</strong><span>待迁移</span></div>
-              <div className="dshAgentMigrationStat"><strong>{scan.counts.migratedSessions}</strong><span>已迁移</span></div>
-              <div className="dshAgentMigrationStat"><strong>{scan.counts.runningSessions}</strong><span>仍在运行</span></div>
-            </div>
-
-            <div className="dshAgentMigrationMeta">
-              <div><strong>来源目录</strong><code>{scan.sourceHome}</code></div>
-              <div><strong>目标 home 变量</strong><code>{scan.appHomeVariable}</code></div>
-              <div><strong>固定口径</strong><code>{scan.criterion}</code></div>
-            </div>
-
-            {scan.droppedSessions.length > 0 ? (
-              <div className="dshAgentMigrationNotice">
-                上次记录中有 {scan.droppedSessions.length} 条会话已从「未归档且 source=vscode」集合消失，通常表示已在 Codex 中归档。
-                这里只提示，不删除任何已迁移副本。
-              </div>
-            ) : null}
-
-
-            <div className="dshAgentMigrationCard">
-              <div className="dshAgentMigrationCardHead">
-                <div>
-                  <h2>Codex 项目与目录</h2>
-                  <p>每个项目根目录登记为一个 Buddy 工作区；共享目录只登记一次，已有工作区会复用。</p>
-                </div>
-                <span className="dshAgentMigrationProvider"><ProviderGlyph /> Codex</span>
-              </div>
-              <div className="dshAgentMigrationGroup">
-                <div className="dshAgentMigrationGroupHead">
-                  <strong><label><input type="checkbox" checked={allProjectsSelected} onChange={toggleAllProjects} /> 全选项目</label></strong>
-                  <span>已选 {selectedProjects.size} / {scan.projects.length}</span>
-                </div>
-              </div>
-              {scan.projects.map((project) => (
-                <label className="dshAgentMigrationSession" key={project.projectId}>
-                  <input type="checkbox" checked={selectedProjects.has(project.projectId)} onChange={() => toggleProject(project.projectId)} />
-                  <span>
-                    <span className="dshAgentMigrationTitle">{project.name}</span>
-                    <span className="dshAgentMigrationPath">{project.roots.join(' · ') || '没有项目根目录记录'}</span>
-                  </span>
-                  <span className="dshAgentMigrationBadges">
-                    <span className="dshAgentMigrationBadge">{project.sessionCount} 条会话</span>
-                    <span className="dshAgentMigrationBadge">{project.existingWorkspaces} / {project.roots.length} 个工作区</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-
-            <div className="dshAgentMigrationCard">
-              <div className="dshAgentMigrationCardHead">
-                <div>
-                  <h2>Codex 未归档会话</h2>
-                  <p>勾选后先预览；新会话需要完全退出并重新打开 Buddy 才会出现在侧边栏。</p>
-                </div>
-                <span className="dshAgentMigrationProvider"><ProviderGlyph /> Codex</span>
-              </div>
-              <div className="dshAgentMigrationGroup">
-                <div className="dshAgentMigrationGroupHead">
-                  <strong><label><input type="checkbox" checked={allSelected} onChange={toggleAll} /> 全选</label></strong>
-                  <span>已选 {selected.size} / {scan.sessions.length}</span>
-                </div>
-              </div>
-              {groups.length === 0 ? (
-                <div className="dshAgentMigrationEmpty">
-                  当前没有符合固定口径的 Codex 会话。确认 Codex 已安装并至少有一个未归档的交互会话。
-                </div>
-              ) : groups.map((group) => (
-                <div className="dshAgentMigrationGroup" key={group.name}>
-                  <div className="dshAgentMigrationGroupHead">
-                    <strong>{group.name}</strong>
-                    <span>{group.sessions.length} 条</span>
-                  </div>
-                  {group.sessions.map((session) => (
-                    <label className="dshAgentMigrationSession" key={session.threadId}>
-                      <input type="checkbox" checked={selected.has(session.threadId)} onChange={() => toggle(session.threadId)} />
-                      <span>
-                        <span className="dshAgentMigrationTitle" title={session.title}>{session.title}</span>
-                        <span className="dshAgentMigrationPath">{session.cwd}</span>
-                      </span>
-                      <span className="dshAgentMigrationBadges">
-                        <span className={`dshAgentMigrationBadge${session.migrated === 'new' ? ' new' : ''}`}>{stateLabel(session)}</span>
-                        {session.running ? <span className="dshAgentMigrationBadge running">运行中 · {session.runningTurns}</span> : null}
-                        <span className="dshAgentMigrationBadge">{dateLabel(session.updatedAtMs)}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </>
-        ) : loading ? (
-          <div className="dshAgentMigrationEmpty">正在读取 Codex 清单并检查 Buddy 已有会话…</div>
-        ) : null}
-
-        {report !== undefined ? (
-          <div className="dshAgentMigrationReport" aria-live="polite">
-            <h2>{report.dryRun ? '迁移预览' : '迁移结果'}</h2>
-            <ul>{report.summary.map((line) => <li key={line}>{line}</li>)}</ul>
-            <div className="dshAgentMigrationReportDetails">
-              {report.projectResults.map((result) => (
-                <div className="dshAgentMigrationResult" key={`project-${result.projectId}`}>
-                  <code>{result.status}</code>
-                  <span title={result.error ?? result.title}>{result.title} · {result.workspaces.length} 个工作区</span>
-                </div>
-              ))}
-              {report.results.map((result) => (
-                <div className="dshAgentMigrationResult" key={result.threadId}>
-                  <code>{result.status}</code>
-                  <span title={result.error ?? result.title}>{result.title}{result.error === undefined ? '' : ` · ${result.error}`}</span>
-                </div>
-              ))}
-            </div>
+        {error === undefined ? null : (
+          <div className="dshAgentMigrationError" role="alert">
+            <strong>操作没有完成</strong>
+            <span>{error}</span>
           </div>
-        ) : null}
+        )}
+
+        {scan === undefined ? (
+          <div className="dshAgentMigrationEmpty">{loading ? '正在读取本机 Agent 数据并检查 Buddy 已有会话…' : '尚未获得扫描结果。'}</div>
+        ) : (
+          <>
+            <nav className="dshAgentMigrationProviders" role="tablist" aria-label="选择三方 Agent 平台">
+              {scan.providers.map((provider) => (
+                <button
+                  key={provider.provider}
+                  type="button"
+                  role="tab"
+                  aria-selected={provider.provider === active?.provider}
+                  className={`dshAgentMigrationProvider${provider.provider === active?.provider ? ' active' : ''}`}
+                  onClick={() => selectProvider(provider.provider)}
+                >
+                  <span className="dshAgentMigrationProviderHead">
+                    <span className="dshAgentMigrationProviderName">
+                      <ProviderMark provider={provider.provider} />
+                      {provider.providerLabel}
+                    </span>
+                    <span className={`dshAgentMigrationAvailability ${provider.availability}`}>
+                      {availabilityLabel(provider.availability)}
+                    </span>
+                  </span>
+                  <span className="dshAgentMigrationProviderStatus" title={provider.statusMessage}>{provider.statusMessage}</span>
+                  <span className="dshAgentMigrationProviderCounts">
+                    {provider.counts.projects} 个项目 · {provider.counts.pendingSessions} 条待迁移 · {provider.counts.migratedSessions} 条已迁移
+                  </span>
+                </button>
+              ))}
+            </nav>
+
+            {active === undefined ? null : (
+              <>
+                <section className="dshAgentMigrationOverview" aria-label={`${active.providerLabel} 迁移概览`}>
+                  <div className="dshAgentMigrationOverviewHead">
+                    <div className="dshAgentMigrationOverviewCopy">
+                      <div className="dshAgentMigrationSectionHeading">
+                        <h2>{active.providerLabel}</h2>
+                        <span className={`dshAgentMigrationAvailability ${active.availability}`}>{availabilityLabel(active.availability)}</span>
+                      </div>
+                      <p>{active.description}</p>
+                      <p className="dshAgentMigrationCriterion">迁移口径：{active.criterion}</p>
+                    </div>
+                    <div className="dshAgentMigrationStats">
+                      <StatCard label="项目" value={active.counts.projects} />
+                      <StatCard label="未归档会话" value={active.counts.unarchivedSessions} />
+                      <StatCard label="待迁移" value={active.counts.pendingSessions} hint={`可迁移 ${active.counts.migratableSessions} 条`} />
+                      <StatCard label="已迁移" value={active.counts.migratedSessions} />
+                      <StatCard label="运行中" value={active.counts.runningSessions} />
+                      <StatCard
+                        label="不可迁移"
+                        value={active.counts.skippedSessions}
+                        hint={active.unsupportedSessions.length > 0 ? `云端提示 ${active.unsupportedSessions.length} 条` : '未纳入迁移'}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="dshAgentMigrationPaths">
+                    <div className="dshAgentMigrationPathBlock">
+                      <span>来源目录</span>
+                      <code title={active.sourceHome}>{active.sourceHome}</code>
+                    </div>
+                    <div className="dshAgentMigrationPathBlock">
+                      <span>目标目录</span>
+                      <code title={scan.targetHome}>{scan.targetHome}</code>
+                      <small>使用当前应用导出的 {scan.appHomeVariable} 变量</small>
+                    </div>
+                  </div>
+
+                  {active.notice === undefined ? null : (
+                    <div className="dshAgentMigrationNotice">
+                      <strong>平台说明</strong>
+                      <span>{active.notice}</span>
+                    </div>
+                  )}
+                </section>
+
+                <div className="dshAgentMigrationActions">
+                  <div className="dshAgentMigrationSelectionTools">
+                    <button type="button" onClick={toggleAllSessions} disabled={selectableIds.length === 0 || runningAction !== undefined}>
+                      {allSelected ? '取消全部会话' : `全选可迁移会话（${selectableIds.length}）`}
+                    </button>
+                    <button type="button" onClick={toggleAllProjects} disabled={allProjectIds.length === 0 || runningAction !== undefined}>
+                      {allProjectsSelected ? '取消全部项目' : `全选项目（${allProjectIds.length}）`}
+                    </button>
+                  </div>
+                  <div className="dshAgentMigrationActionSummary">
+                    已选 <strong>{selection.projects.size}</strong> 个项目、<strong>{selection.sessions.size}</strong> 条会话
+                  </div>
+                  <div className="dshAgentMigrationActionButtons">
+                    <button
+                      className="dshAgentMigrationSecondaryButton"
+                      type="button"
+                      onClick={() => requestRun(true)}
+                      disabled={!hasSelection || loading || runningAction !== undefined}
+                    >
+                      {runningAction === 'preview' ? '预览中…' : '预览迁移'}
+                    </button>
+                    <button
+                      className="dshAgentMigrationPrimaryButton"
+                      type="button"
+                      onClick={() => requestRun(false)}
+                      disabled={!hasSelection || loading || runningAction !== undefined}
+                    >
+                      {runningAction === 'migrate' ? '迁移中…' : '开始迁移'}
+                    </button>
+                  </div>
+                </div>
+
+                {confirming ? (
+                  <section
+                    className="dshAgentMigrationConfirm"
+                    role="alertdialog"
+                    aria-labelledby="dsh-agent-migration-confirm-title"
+                    aria-describedby="dsh-agent-migration-confirm-description"
+                  >
+                    <div>
+                      <h2 id="dsh-agent-migration-confirm-title">确认迁移到当前有风 Buddy</h2>
+                      <p id="dsh-agent-migration-confirm-description">
+                        即将从 <strong>{active.providerLabel}</strong> {confirmSummary}。来源数据保持只读，Buddy 中已有副本不会被删除。
+                      </p>
+                      <p className="dshAgentMigrationConfirmHint">
+                        新增会话完成后，需要完全退出并重新打开 Buddy，才会出现在侧边栏。
+                      </p>
+                    </div>
+                    <div className="dshAgentMigrationConfirmButtons">
+                      <button
+                        className="dshAgentMigrationSecondaryButton"
+                        type="button"
+                        onClick={() => setConfirming(false)}
+                      >
+                        返回检查
+                      </button>
+                      <button
+                        className="dshAgentMigrationPrimaryButton"
+                        type="button"
+                        onClick={() => void execute(false)}
+                        disabled={runningAction !== undefined}
+                      >
+                        确认并开始迁移
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
+
+                {active.projects.length === 0 ? null : (
+                  <section className="dshAgentMigrationCard" aria-label="项目与工作区">
+                    <div className="dshAgentMigrationCardHead">
+                      <div>
+                        <h2>项目与工作区</h2>
+                        <p>项目根目录会登记为 Buddy 工作区；已有工作区直接复用，不会改名。</p>
+                      </div>
+                      <span className="dshAgentMigrationInlineCount">{active.projects.length} 个项目</span>
+                    </div>
+                    <div className="dshAgentMigrationProjectList">
+                      {active.projects.map((project) => (
+                        <label className="dshAgentMigrationProject" key={project.projectId}>
+                          <input
+                            type="checkbox"
+                            checked={selection.projects.has(project.projectId)}
+                            onChange={() => toggleProject(project.projectId)}
+                            disabled={runningAction !== undefined}
+                          />
+                          <span className="dshAgentMigrationProjectBody">
+                            <span className="dshAgentMigrationProjectTitle">
+                              <strong>{project.name}</strong>
+                              <span className="dshAgentMigrationTinyBadge">
+                                {project.existingWorkspaces > 0
+                                  ? `已有 ${project.existingWorkspaces}/${project.roots.length} 个工作区`
+                                  : '待登记工作区'}
+                              </span>
+                              <span className="dshAgentMigrationTinyBadge muted">{project.sessionCount} 条会话</span>
+                            </span>
+                            {project.roots.length === 0 ? (
+                              <span className="dshAgentMigrationProjectRoot missing">没有记录项目根目录</span>
+                            ) : project.roots.map((root) => (
+                              <code className="dshAgentMigrationProjectRoot" title={root} key={root}>{root}</code>
+                            ))}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                <section className="dshAgentMigrationCard" aria-label="未归档会话">
+                  <div className="dshAgentMigrationCardHead">
+                    <div>
+                      <h2>未归档会话</h2>
+                      <p>可按项目勾选要迁移的会话。不可迁移的会话会明确显示原因，不会静默跳过。</p>
+                    </div>
+                    <span className="dshAgentMigrationInlineCount">
+                      {active.sessions.length} 条会话
+                    </span>
+                  </div>
+                  {active.sessions.length === 0 ? (
+                    <div className="dshAgentMigrationEmpty">
+                      {active.availability === 'ready'
+                        ? '当前没有符合口径的未归档会话。'
+                        : active.statusMessage}
+                    </div>
+                  ) : (
+                    <div className="dshAgentMigrationGroups">
+                      {groups.map((group) => (
+                        <div className="dshAgentMigrationGroup" key={group.name}>
+                          <div className="dshAgentMigrationGroupHead">
+                            <strong>{group.name}</strong>
+                            <span>{group.sessions.length} 条</span>
+                          </div>
+                          {group.sessions.map((session) => (
+                            <label
+                              className={`dshAgentMigrationSession${session.migratable ? '' : ' disabled'}`}
+                              key={session.threadId}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedSession(selection, session)}
+                                onChange={() => toggleSession(session)}
+                                disabled={!session.migratable || runningAction !== undefined}
+                              />
+                              <span className="dshAgentMigrationSessionBody">
+                                <span className="dshAgentMigrationSessionTitleRow">
+                                  <strong className="dshAgentMigrationTitle" title={session.title}>{session.title}</strong>
+                                  <span className={`dshAgentMigrationBadge${session.migrated === 'new' && session.migratable ? ' new' : ''}${!session.migratable ? ' skipped' : ''}`}>
+                                    {sessionStateLabel(session)}
+                                  </span>
+                                  {session.running ? <span className="dshAgentMigrationBadge running">运行中 · {session.runningTurns}</span> : null}
+                                </span>
+                                <span className="dshAgentMigrationPath" title={session.cwd}>{session.cwd || '未关联项目目录'}</span>
+                                {session.skipReason === undefined ? null : (
+                                  <span className="dshAgentMigrationReason">{session.skipReason}</span>
+                                )}
+                              </span>
+                              <span className="dshAgentMigrationSessionMeta">
+                                <span>{dateLabel(session.updatedAtMs)}</span>
+                                {session.model === undefined ? null : <span title={session.model}>{session.model}</span>}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {active.unsupportedSessions.length === 0 ? null : (
+                  <section className="dshAgentMigrationCard dshAgentMigrationUnsupported" aria-label="云端会话提示">
+                    <div className="dshAgentMigrationCardHead">
+                      <div>
+                        <h2>仅在云端，暂不能离线迁移</h2>
+                        <p>这些会话没有可读取的本地正文。工具会保留提示，不会把空会话伪装成迁移成功。</p>
+                      </div>
+                      <span className="dshAgentMigrationInlineCount">{active.unsupportedSessions.length} 条</span>
+                    </div>
+                    <div className="dshAgentMigrationUnsupportedList">
+                      {active.unsupportedSessions.map((session) => (
+                        <div className="dshAgentMigrationUnsupportedRow" key={session.threadId}>
+                          <strong>{session.title}</strong>
+                          <span>{session.reason}</span>
+                          {session.cwd === undefined ? null : <code title={session.cwd}>{session.cwd}</code>}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {active.droppedSessions.length === 0 ? null : (
+                  <section className="dshAgentMigrationCard dshAgentMigrationDropped" aria-label="口径外会话提示">
+                    <div className="dshAgentMigrationCardHead">
+                      <div>
+                        <h2>之前已迁移、当前不在口径内</h2>
+                        <p>Buddy 中已有副本不会被删除；这里仅提示来源侧已归档、删除或暂时不可见的会话。</p>
+                      </div>
+                      <span className="dshAgentMigrationInlineCount">{active.droppedSessions.length} 条</span>
+                    </div>
+                    <div className="dshAgentMigrationDroppedList">
+                      {active.droppedSessions.map((session) => (
+                        <div className="dshAgentMigrationDroppedRow" key={session.threadId}>
+                          <strong>{session.title}</strong>
+                          <code>{session.migratedSessionId}</code>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {report === undefined || report.provider !== active.provider ? null : (
+                  <section className="dshAgentMigrationReport" aria-live="polite">
+                    <div className="dshAgentMigrationReportHead">
+                      <div>
+                        <p className="dshAgentMigrationReportKicker">{report.providerLabel} · {report.dryRun ? '预览结果' : '迁移结果'}</p>
+                        <h2>{report.dryRun ? '目前会发生的变更' : '迁移已经完成'}</h2>
+                      </div>
+                      <span className={`dshAgentMigrationReportBadge${report.restartRequired ? ' restart' : ''}`}>
+                        {report.dryRun ? '未写入' : report.restartRequired ? '需要重启 Buddy' : '无需重启'}
+                      </span>
+                    </div>
+                    <div className="dshAgentMigrationReportStats">
+                      <StatCard label="新增" value={report.counts.created} />
+                      <StatCard label="更新" value={report.counts.updated} />
+                      <StatCard label="无变化" value={report.counts.unchanged} />
+                      <StatCard label="跳过" value={report.counts.skipped} />
+                      <StatCard label="失败" value={report.counts.failed} />
+                    </div>
+                    <ul className="dshAgentMigrationSummaryList">
+                      {report.summary.map((line) => <li key={line}>{line}</li>)}
+                    </ul>
+                    {report.projectResults.length === 0 && report.results.length === 0 ? null : (
+                      <div className="dshAgentMigrationReportDetails">
+                        {report.projectResults.length === 0 ? null : (
+                          <div>
+                            <h3>项目与工作区</h3>
+                            {report.projectResults.map((project) => (
+                              <div className="dshAgentMigrationResultRow" key={`project-${project.projectId}`}>
+                                <span className={`dshAgentMigrationResultStatus ${project.status}`}>{projectStatusLabel(project.status)}</span>
+                                <strong>{project.title}</strong>
+                                <span className="dshAgentMigrationResultMeta">
+                                  {project.workspaces.map((workspace) => `${workspaceStatusLabel(workspace.status)}：${workspace.path}`).join('；') || project.error || '没有登记根目录'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {report.results.length === 0 ? null : (
+                          <div>
+                            <h3>会话明细</h3>
+                            {report.results.map((result) => (
+                              <div className="dshAgentMigrationResultRow" key={result.threadId}>
+                                <span className={`dshAgentMigrationResultStatus ${result.status}`}>{resultStatusLabel(result.status)}</span>
+                                <strong title={result.title}>{result.title}</strong>
+                                <span className="dshAgentMigrationResultMeta">
+                                  {result.error ?? (result.events === undefined ? result.migrationSessionId : `${result.events} 个事件 · ${result.migrationSessionId}`)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </>
+        )}
       </div>
     </section>
   )
+}
+
+function selectedSession(selection: ProviderSelection, session: AgentSessionView): boolean {
+  return session.migratable && selection.sessions.has(session.threadId)
 }

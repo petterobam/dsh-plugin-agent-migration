@@ -4,14 +4,21 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AgentMigrationService, type MigratorContext } from '../src/migration/migrator.ts'
+import { AgentMigrationService, type AgentMigrationServiceConfig, type MigratorContext } from '../src/migration/migrator.ts'
 
 const roots: string[] = []
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
-interface Fixture {
+async function tempRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix))
+  roots.push(root)
+  return root
+}
+
+interface CodexFixture {
+  readonly root: string
   readonly sourceHome: string
   readonly projectDir: string
   readonly projectOnlyDir: string
@@ -19,9 +26,7 @@ interface Fixture {
   readonly statePath: string
 }
 
-async function fixture(): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), 'agent-migration-migrator-'))
-  roots.push(root)
+async function codexFixture(root: string): Promise<CodexFixture> {
   const sourceHome = join(root, 'codex')
   const projectDir = join(root, 'project')
   const projectOnlyDir = join(root, 'project-only')
@@ -62,16 +67,102 @@ async function fixture(): Promise<Fixture> {
     );
   `)
   history.prepare('insert into thread_turns values (?, ?, ?, ?, ?, ?)').run('thread-1', 't1', 0, 'completed', 1200, 1800)
-  insertItem(history, 'i1', 0, 'userMessage', { content: [{ type: 'text', text: 'hello' }] })
-  insertItem(history, 'i2', 1, 'agentMessage', { text: 'world' })
+  insertCodexItem(history, 'i1', 0, 'userMessage', { content: [{ type: 'text', text: 'hello' }] })
+  insertCodexItem(history, 'i2', 1, 'agentMessage', { text: 'world' })
   history.close()
-  return { sourceHome, projectDir, projectOnlyDir, historyPath, statePath: join(root, 'buddy-home', 'agent-migration', 'codex-state.json') }
+  return { root, sourceHome, projectDir, projectOnlyDir, historyPath, statePath: join(root, 'buddy-home', 'agent-migration', 'codex-state.json') }
 }
 
-function insertItem(history: DatabaseSync, id: string, ordinal: number, type: string, item: unknown): void {
+function insertCodexItem(history: DatabaseSync, id: string, ordinal: number, type: string, item: unknown): void {
   history.prepare('insert into thread_items values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
     'thread-1', 't1', id, ordinal, 1200 + ordinal * 100, JSON.stringify(item), type, 1200 + ordinal * 100, 1200 + ordinal * 100,
   )
+}
+
+interface WorkBuddyFixture {
+  readonly sourceHome: string
+  readonly projectDir: string
+}
+
+async function workBuddyFixture(root: string): Promise<WorkBuddyFixture> {
+  const sourceHome = join(root, 'workbuddy')
+  const projectDir = join(root, 'workbuddy-project')
+  await mkdir(join(sourceHome, 'projects', 'tmp-workbuddy-project'), { recursive: true })
+  await mkdir(projectDir, { recursive: true })
+  const database = new DatabaseSync(join(sourceHome, 'workbuddy.db'))
+  database.exec(`
+    create table spaces (
+      id text primary key, name text, primary_folder_path text, create_folder_path text,
+      sort_order integer, status text, deleted_at integer
+    );
+    create table space_folders (space_id text, path text, sort_order integer);
+    create table sessions (
+      id text primary key, cwd text, title text, custom_title text, status text,
+      created_at integer, updated_at integer, last_activity_at integer, deleted_at integer,
+      model text, transport text, conversation_origin text, space_id text, project_id text
+    );
+  `)
+  database.prepare('insert into spaces values (?, ?, ?, ?, ?, ?, ?)')
+    .run('space-1', 'WorkBuddy Project', projectDir, '', 0, 'active', -1)
+  database.prepare('insert into space_folders values (?, ?, ?)').run('space-1', projectDir, 0)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-1', projectDir, 'WorkBuddy local', '', 'completed', 1700000000, 1700000100, 1700000100, -1, 'wb-model', 'local', null, 'space-1', null)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-archived', projectDir, 'Archived', '', 'archived', 1700000000, 1700000100, 1700000100, -1, null, 'local', null, 'space-1', null)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-deleted', projectDir, 'Deleted', '', 'completed', 1700000000, 1700000100, 1700000100, 123, null, 'local', null, 'space-1', null)
+  database.prepare('insert into sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('wb-cloud', '', 'Cloud session', '', 'active', 1700000000, 1700000100, 1700000100, -1, null, 'cloud', 'teams', null, null)
+  database.close()
+
+  await writeFile(join(sourceHome, 'projects', 'tmp-workbuddy-project', 'wb-1.jsonl'), [
+    JSON.stringify({ type: 'ai-title', timestamp: 1700000001, aiTitle: 'WorkBuddy migrated title' }),
+    JSON.stringify({ type: 'message', role: 'user', timestamp: 1700000002, content: [{ type: 'text', text: '<system-reminder>hidden</system-reminder><user_query>请迁移这条会话</user_query>' }] }),
+    JSON.stringify({ type: 'reasoning', timestamp: 1700000003, content: [], rawContent: [{ type: 'text', text: '先看看目录' }] }),
+    JSON.stringify({ type: 'function_call', timestamp: 1700000004, callId: 'call-1', name: 'Bash', arguments: { command: 'ls' } }),
+    JSON.stringify({ type: 'function_call_result', timestamp: 1700000005, callId: 'call-1', name: 'Bash', status: 'completed', output: 'README.md' }),
+    JSON.stringify({ type: 'message', role: 'assistant', timestamp: 1700000006, content: [{ type: 'text', text: '迁移完成。' }] }),
+  ].join('\n') + '\n', 'utf8')
+  return { sourceHome, projectDir }
+}
+
+interface DoubaoFixture {
+  readonly sourceHome: string
+  readonly projectDir: string
+}
+
+async function doubaoFixture(root: string): Promise<DoubaoFixture> {
+  const sourceHome = join(root, 'doubaowork')
+  const projectDir = join(root, 'doubao-project')
+  await mkdir(projectDir, { recursive: true })
+  const profileDir = join(sourceHome, 'Default')
+  const agentDir = join(profileDir, '.doubaowork', 'agent_mode', 'workspace', '.sessions', 'conv-1', 'agents', 'agent-main', 'system')
+  await mkdir(agentDir, { recursive: true })
+  await mkdir(join(profileDir, 'saman_shell_db_storage'), { recursive: true })
+  await writeFile(join(agentDir, 'assignment.md'), [
+    '# Assignment',
+    '- Agent ID: agent-main',
+    '- Role: main',
+    '- Created: 2026-12-18T10:40:13.066Z',
+    '',
+    '## [2026-12-18T10:40:13.066Z] 需求',
+    '帮我梳理这个项目',
+    '',
+    '## [2026-12-18T10:45:00.000Z] 需求',
+    '顺便给出下一步计划',
+    '',
+  ].join('\n'), 'utf8')
+  await writeFile(join(agentDir, 'trajectory.jsonl'), [
+    JSON.stringify({ role: 'assistant', tool_calls: [{ id: 'call-a', type: 'function', function: { name: 'Bash', arguments: { command: 'ls' } } }] }),
+    JSON.stringify({ role: 'tool', tool_call_id: 'call-a', content: 'file-a' }),
+    JSON.stringify({ role: 'assistant', content: '梳理完成。' }),
+  ].join('\n') + '\n', 'utf8')
+  await writeFile(join(profileDir, 'saman_shell_db_storage', '000003.log'), [
+    'prefix-garbage',
+    JSON.stringify({ entriesBySandboxId: { sandbox: { conversationId: 'conv-1', profile: { cwd: projectDir, createdAtMs: 1766000000000 } } } }),
+    'suffix-garbage',
+  ].join('\n'), 'utf8')
+  return { sourceHome, projectDir }
 }
 
 function artifact(header: unknown, events: readonly unknown[]): Buffer {
@@ -81,7 +172,7 @@ function artifact(header: unknown, events: readonly unknown[]): Buffer {
   ])
 }
 
-function fakeRuntime(): {
+function fakeRuntime(sessionsRoot: string): {
   readonly ctx: MigratorContext
   readonly attached: string[]
   readonly workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }>
@@ -100,7 +191,7 @@ function fakeRuntime(): {
         return {
           async append(next) { events = next },
           async flush() {
-            const location = join(roots[0]!, 'sessions', `${rawHeader.id}.jsonl.zstd`)
+            const location = join(sessionsRoot, `${rawHeader.id}.jsonl.zstd`)
             await mkdir(dirname(location), { recursive: true })
             await writeFile(location, artifact(header, events))
             records.set(rawHeader.id, { location: { path: location } })
@@ -124,15 +215,37 @@ function fakeRuntime(): {
   return { ctx, attached, workspaces, get live() { return sessions.live } }
 }
 
+function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'workbuddy' | 'doubao-work', string>>, statePaths: Partial<Record<'codex' | 'workbuddy' | 'doubao-work', string>> = {}): AgentMigrationServiceConfig {
+  const home = join(root, 'buddy-home')
+  return {
+    sourceHomes,
+    statePaths: {
+      codex: join(home, 'agent-migration', 'codex-state.json'),
+      workbuddy: join(home, 'agent-migration', 'workbuddy-state.json'),
+      'doubao-work': join(home, 'agent-migration', 'doubao-work-state.json'),
+      ...statePaths,
+    },
+    env: { DSH_HOME: home },
+  }
+}
+
 describe('AgentMigrationService', () => {
-  it('creates sessions/workspaces, is idempotent, and skips live-session updates', async () => {
-    const f = await fixture()
-    const runtime = fakeRuntime()
-    const service = new AgentMigrationService(runtime.ctx, f.sourceHome, f.statePath)
+  it('migrates Codex projects/sessions, is idempotent, and skips live-session updates', async () => {
+    const root = await tempRoot('agent-migration-codex-')
+    const f = await codexFixture(root)
+    const runtime = fakeRuntime(join(root, 'sessions'))
+    const service = new AgentMigrationService(runtime.ctx, serviceConfig(root, {
+      codex: f.sourceHome,
+      workbuddy: join(root, 'missing-workbuddy'),
+      'doubao-work': join(root, 'missing-doubao'),
+    }))
 
     const scan = await service.scan()
-    expect(scan.sessions[0]).toMatchObject({ migrated: 'new', projectName: 'Demo Project', running: false })
-    expect(scan.projects.find((project) => project.projectId === 'p2')).toMatchObject({ sessionCount: 0, existingWorkspaces: 0 })
+    const codex = scan.providers.find((provider) => provider.provider === 'codex')
+    expect(codex?.sessions[0]).toMatchObject({ migrated: 'new', projectName: 'Demo Project', running: false })
+    expect(codex?.projects.find((project) => project.projectId === 'p2')).toMatchObject({ sessionCount: 0, existingWorkspaces: 0 })
+    expect(scan.providers.map((provider) => provider.provider)).toEqual(['codex', 'workbuddy', 'doubao-work'])
+    expect(scan.targetHome).toBe(join(root, 'buddy-home'))
 
     const first = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-1'] })
     expect(first.results[0]).toMatchObject({ status: 'created', workspacePath: await realpath(f.projectDir) })
@@ -153,11 +266,80 @@ describe('AgentMigrationService', () => {
     expect(second.restartRequired).toBe(false)
 
     const history = new DatabaseSync(f.historyPath)
-    insertItem(history, 'i3', 2, 'agentMessage', { text: 'later content' })
+    insertCodexItem(history, 'i3', 2, 'agentMessage', { text: 'later content' })
     history.close()
     runtime.live.add('session-thread-1')
     const third = await service.migrate({ projectIds: [], threadIds: ['thread-1'] })
     expect(third.results[0]?.status).toBe('live-session')
     expect(third.counts.skipped).toBe(1)
+  })
+
+  it('migrates WorkBuddy unarchived local sessions and isolates cloud sessions', async () => {
+    const root = await tempRoot('agent-migration-workbuddy-')
+    const f = await workBuddyFixture(root)
+    const runtime = fakeRuntime(join(root, 'sessions'))
+    const service = new AgentMigrationService(runtime.ctx, serviceConfig(root, {
+      codex: join(root, 'missing-codex'),
+      workbuddy: f.sourceHome,
+      'doubao-work': join(root, 'missing-doubao'),
+    }))
+
+    const scan = await service.scan()
+    const workbuddy = scan.providers.find((provider) => provider.provider === 'workbuddy')
+    expect(workbuddy?.availability).toBe('ready')
+    expect(workbuddy?.sessions.map((session) => session.threadId)).toEqual(['wb-1'])
+    expect(workbuddy?.sessions[0]).toMatchObject({ migratable: true, migrated: 'new', projectName: 'WorkBuddy Project' })
+    expect(workbuddy?.unsupportedSessions.map((session) => session.threadId)).toEqual(['wb-cloud'])
+    expect(workbuddy?.projects.map((project) => project.projectId)).toEqual(['space-1'])
+
+    const report = await service.migrate({ provider: 'workbuddy' })
+    expect(report.provider).toBe('workbuddy')
+    expect(report.results[0]).toMatchObject({ status: 'created', migrationSessionId: 'session-workbuddy-wb-1' })
+    expect(report.restartRequired).toBe(true)
+    expect(runtime.attached).toEqual(['session-workbuddy-wb-1'])
+    expect(await realpath(runtime.workspaces[0]!.path)).toBe(await realpath(f.projectDir))
+
+    const stored = await readFile(join(root, 'sessions', 'session-workbuddy-wb-1.jsonl.zstd'))
+    expect(stored.length).toBeGreaterThan(0)
+    const dedupe = await service.scan()
+    expect(dedupe.providers.find((provider) => provider.provider === 'workbuddy')?.sessions[0]).toMatchObject({ migrated: 'existing' })
+  })
+
+  it('migrates DoubaoWork local Agent-mode sessions with requirement and trajectory', async () => {
+    const root = await tempRoot('agent-migration-doubao-')
+    const f = await doubaoFixture(root)
+    const runtime = fakeRuntime(join(root, 'sessions'))
+    const service = new AgentMigrationService(runtime.ctx, serviceConfig(root, {
+      codex: join(root, 'missing-codex'),
+      workbuddy: join(root, 'missing-workbuddy'),
+      'doubao-work': f.sourceHome,
+    }))
+
+    const scan = await service.scan()
+    const doubao = scan.providers.find((provider) => provider.provider === 'doubao-work')
+    expect(doubao?.availability).toBe('ready')
+    expect(doubao?.sessions).toHaveLength(1)
+    expect(doubao?.sessions[0]).toMatchObject({
+      threadId: 'conv-1',
+      cwd: f.projectDir,
+      migratable: true,
+      migrated: 'new',
+    })
+    expect(doubao?.sessions[0]?.skipReason).toBeUndefined()
+    expect(doubao?.sessions[0]?.title).toBe('帮我梳理这个项目')
+
+    const report = await service.migrate({ provider: 'doubao-work' })
+    expect(report.provider).toBe('doubao-work')
+    expect(report.results[0]).toMatchObject({ status: 'created', migrationSessionId: 'session-doubao-conv-1' })
+    expect(runtime.attached).toEqual(['session-doubao-conv-1'])
+    expect(await realpath(runtime.workspaces[0]!.path)).toBe(await realpath(f.projectDir))
+  })
+
+  it('rejects an unknown provider on migrate', async () => {
+    const root = await tempRoot('agent-migration-invalid-')
+    const runtime = fakeRuntime(join(root, 'sessions'))
+    const service = new AgentMigrationService(runtime.ctx, serviceConfig(root, {}))
+    await expect(service.migrate({ provider: 'unknown' as never }))
+      .rejects.toMatchObject({ statusCode: 400, code: 'invalid-provider' })
   })
 })
