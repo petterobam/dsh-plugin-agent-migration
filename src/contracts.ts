@@ -1,4 +1,4 @@
-/** Shared Host/Client contract for the 三方 Agent 管理 official tool. */
+/** Shared Host/Client contract for the Agent 迁移管理 official tool. */
 
 export const AGENT_MIGRATION_API_PREFIX = '/api/wind-buddy/agent-migration'
 
@@ -7,7 +7,7 @@ export const AGENT_MIGRATION_ROUTES = {
   migrate: `${AGENT_MIGRATION_API_PREFIX}/migrate`,
 } as const
 
-export const AGENT_PROVIDER_IDS = ['codex', 'workbuddy', 'doubao-work'] as const
+export const AGENT_PROVIDER_IDS = ['codex', 'workbuddy', 'doubao-work', 'dsh-desktop'] as const
 
 export type AgentProviderId = typeof AGENT_PROVIDER_IDS[number]
 

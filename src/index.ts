@@ -1,4 +1,4 @@
-/** Host face of the 三方 Agent 管理 official tool plugin. */
+/** Host face of the Agent 迁移管理 official tool plugin. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'

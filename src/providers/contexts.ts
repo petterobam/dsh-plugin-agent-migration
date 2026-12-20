@@ -7,6 +7,8 @@ import { CODEX_SOURCE_CRITERION, readCodexInventory, readCodexThreadContent, res
 import { convertCodexThread } from '../migration/convert.ts'
 import { DOUBAO_SOURCE_CRITERION, readDoubaoInventory } from '../doubao/inventory.ts'
 import { convertDoubaoSession } from '../doubao/convert.ts'
+import { convertDshDesktopSession } from '../dsh-desktop/convert.ts'
+import { DSH_DESKTOP_SOURCE_CRITERION, readDshDesktopInventory } from '../dsh-desktop/inventory.ts'
 import { WORKBUDDY_SOURCE_CRITERION, readWorkBuddyInventory } from '../workbuddy/inventory.ts'
 import { convertWorkBuddySession } from '../workbuddy/convert.ts'
 import { providerLabel } from './registry.ts'
@@ -20,6 +22,8 @@ function providerDescription(provider: AgentProviderId): string {
       return '读取本机 WorkBuddy 数据库与会话 JSONL，迁移未归档空间和本地会话。'
     case 'doubao-work':
       return '读取本机豆包工作 Agent 模式会话与轨迹，迁移本地项目会话。'
+    case 'dsh-desktop':
+      return '读取原生 DSH Desktop 的归档索引与会话日志，迁移未归档项目和本地会话。'
   }
 }
 
@@ -31,6 +35,8 @@ function providerCriterion(provider: AgentProviderId): string {
       return WORKBUDDY_SOURCE_CRITERION
     case 'doubao-work':
       return DOUBAO_SOURCE_CRITERION
+    case 'dsh-desktop':
+      return DSH_DESKTOP_SOURCE_CRITERION
   }
 }
 
@@ -209,6 +215,38 @@ function openDoubaoWork(sourceHome: string): AgentProviderContext {
   }
 }
 
+function openDshDesktop(sourceHome: string): AgentProviderContext {
+  if (!existsSync(sourceHome)) {
+    const inventory = notInstalledInventory('dsh-desktop', sourceHome)
+    return { inventory, loadSession: () => ({ kind: 'empty', reason: inventory.statusMessage }) }
+  }
+  const dsh = readDshDesktopInventory(sourceHome)
+  const inventory: AgentProviderInventoryData = {
+    sourceHome,
+    provider: 'dsh-desktop',
+    providerLabel: 'DSH Desktop',
+    availability: dsh.availability,
+    statusMessage: dsh.statusMessage,
+    criterion: providerCriterion('dsh-desktop'),
+    description: providerDescription('dsh-desktop'),
+    ...(dsh.notice === undefined ? {} : { notice: dsh.notice }),
+    projects: dsh.projects,
+    sessions: dsh.sessions,
+    unsupportedSessions: dsh.unsupportedSessions,
+  }
+  return {
+    inventory,
+    loadSession(threadId) {
+      const session = dsh.sessions.find((candidate) => candidate.threadId === threadId)
+      if (session === undefined) return { kind: 'empty', reason: '会话已不在当前扫描口径内' }
+      if (!session.contentAvailable) {
+        return { kind: 'empty', reason: session.skipReason ?? '原生会话没有可迁移内容' }
+      }
+      return { kind: 'converted', converted: convertDshDesktopSession(session) }
+    },
+  }
+}
+
 export function createAgentProviderContext(provider: AgentProviderId, sourceHome: string): AgentProviderContext {
   try {
     switch (provider) {
@@ -218,6 +256,8 @@ export function createAgentProviderContext(provider: AgentProviderId, sourceHome
         return openWorkBuddy(sourceHome)
       case 'doubao-work':
         return openDoubaoWork(sourceHome)
+      case 'dsh-desktop':
+        return openDshDesktop(sourceHome)
     }
   } catch (error) {
     const inventory = unavailableInventory(

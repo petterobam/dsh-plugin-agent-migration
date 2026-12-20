@@ -1,4 +1,4 @@
-/** Scoped styles for the 三方 Agent 管理 panel. */
+/** Scoped styles for the Agent 迁移管理 panel. */
 
 const STYLE_ID = 'dsh-agent-migration-style'
 
@@ -22,7 +22,7 @@ const CSS = `
 .dshAgentMigrationTargetMeta{display:inline-flex;align-items:center;gap:5px;min-width:0}
 .dshAgentMigrationTargetMeta code{overflow:hidden;color:var(--amText2);text-overflow:ellipsis;white-space:nowrap}
 .dshAgentMigrationBody{display:flex;flex-direction:column;gap:16px;max-width:1180px;margin:0 auto;padding:24px 36px 48px}
-.dshAgentMigrationProviders{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.dshAgentMigrationProviders{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .dshAgentMigrationProvider{display:flex;flex-direction:column;gap:8px;min-width:0;padding:14px 15px;border:1px solid var(--amBorder);border-radius:14px;background:var(--amBg);color:var(--amText);text-align:left;cursor:pointer;transition:border-color .16s ease,background .16s ease,box-shadow .16s ease}
 .dshAgentMigrationProvider:hover{border-color:color-mix(in srgb,var(--amBrand) 35%,var(--amBorder));background:var(--amBg2)}
 .dshAgentMigrationProvider.active{border-color:color-mix(in srgb,var(--amBrand) 62%,var(--amBorder));background:color-mix(in srgb,var(--amBrand) 6%,var(--amBg));box-shadow:0 0 0 1px color-mix(in srgb,var(--amBrand) 18%,transparent)}
@@ -31,6 +31,7 @@ const CSS = `
 .dshAgentMigrationProviderMark{display:inline-grid;place-items:center;width:25px;height:25px;border-radius:8px;background:var(--amBrand);color:white;font-size:12px;font-weight:800}
 .dshAgentMigrationProviderMark.workbuddy{background:#2b6de0}
 .dshAgentMigrationProviderMark.doubao-work{background:#6a4bd8}
+.dshAgentMigrationProviderMark.dsh-desktop{background:#0f766e;font-size:10px;letter-spacing:-.04em}
 .dshAgentMigrationAvailability{padding:3px 7px;border-radius:999px;background:var(--amBg3);color:var(--amText2);font-size:11px;font-weight:650;white-space:nowrap}
 .dshAgentMigrationAvailability.ready{background:color-mix(in srgb,var(--amSuccess) 13%,transparent);color:var(--amSuccess)}
 .dshAgentMigrationAvailability.no-data{background:color-mix(in srgb,var(--amWarning) 13%,transparent);color:var(--amWarning)}
@@ -139,7 +140,7 @@ const CSS = `
 .dshAgentMigrationResultStatus.created,.dshAgentMigrationResultStatus.would-create,.dshAgentMigrationResultStatus.updated,.dshAgentMigrationResultStatus.would-update{background:color-mix(in srgb,var(--amSuccess) 12%,transparent);color:var(--amSuccess)}
 .dshAgentMigrationResultStatus.empty-source,.dshAgentMigrationResultStatus.missing-cwd,.dshAgentMigrationResultStatus.live-session{background:color-mix(in srgb,var(--amWarning) 12%,transparent);color:var(--amWarning)}
 .dshAgentMigrationResultStatus.invalid,.dshAgentMigrationResultStatus.failed{background:color-mix(in srgb,var(--amError) 12%,transparent);color:var(--amError)}
-@media(max-width:1040px){.dshAgentMigrationOverviewHead{flex-direction:column}.dshAgentMigrationStats{width:100%;grid-template-columns:repeat(3,minmax(0,1fr))}.dshAgentMigrationOverviewCopy{max-width:none}}
+@media(max-width:1040px){.dshAgentMigrationProviders{grid-template-columns:repeat(2,minmax(0,1fr))}.dshAgentMigrationOverviewHead{flex-direction:column}.dshAgentMigrationStats{width:100%;grid-template-columns:repeat(3,minmax(0,1fr))}.dshAgentMigrationOverviewCopy{max-width:none}}
 @media(max-width:820px){.dshAgentMigrationHero{padding:24px 20px 18px}.dshAgentMigrationBody{padding:18px 20px 32px}.dshAgentMigrationProviders{grid-template-columns:1fr}.dshAgentMigrationProviderStatus{white-space:normal}.dshAgentMigrationActions,.dshAgentMigrationConfirm{align-items:flex-start;flex-direction:column}.dshAgentMigrationActionSummary{margin-right:0}.dshAgentMigrationActionButtons,.dshAgentMigrationConfirmButtons{width:100%}.dshAgentMigrationActionButtons button,.dshAgentMigrationConfirmButtons button{flex:1}.dshAgentMigrationSession{grid-template-columns:20px minmax(0,1fr)}.dshAgentMigrationSessionMeta{grid-column:2;flex-direction:row;align-items:center}.dshAgentMigrationResultRow{grid-template-columns:88px minmax(0,1fr)}.dshAgentMigrationResultMeta{grid-column:2}}
 @media(max-width:560px){.dshAgentMigrationHeroTop{flex-direction:column}.dshAgentMigrationStats,.dshAgentMigrationReportStats{grid-template-columns:repeat(2,minmax(0,1fr))}.dshAgentMigrationPaths{grid-template-columns:1fr}.dshAgentMigrationReportHead{flex-direction:column}.dshAgentMigrationCardHead{flex-direction:column;gap:8px}.dshAgentMigrationSelectionTools,.dshAgentMigrationActionButtons,.dshAgentMigrationConfirmButtons{width:100%;flex-direction:column}.dshAgentMigrationActionButtons button,.dshAgentMigrationSelectionTools button,.dshAgentMigrationConfirmButtons button{width:100%}}
 `

@@ -114,6 +114,8 @@ function providerInitial(provider: AgentProviderId): string {
       return 'W'
     case 'doubao-work':
       return 'D'
+    case 'dsh-desktop':
+      return 'DS'
   }
 }
 
@@ -317,14 +319,14 @@ export function AgentMigrationView() {
   }
 
   return (
-    <section className="dshAgentMigration" aria-label="三方 Agent 管理">
+    <section className="dshAgentMigration" aria-label="Agent 迁移管理">
       <header className="dshAgentMigrationHero">
         <div className="dshAgentMigrationHeroTop">
           <div>
-            <p className="dshAgentMigrationKicker">官方工具 · 仅本地处理</p>
-            <h1>三方 Agent 管理</h1>
+            <p className="dshAgentMigrationKicker">官方工具 · 本地只读迁移</p>
+            <h1>Agent 迁移管理</h1>
             <p className="dshAgentMigrationLead">
-              只读扫描本机第三方 Agent，将未归档项目和会话迁移到当前有风 Buddy。目标目录使用应用导出的 <code>DSH_HOME</code>，兼容正式版、Beta 版和自定义 home。
+              只读扫描本机 Codex、WorkBuddy、豆包工作与原生 DSH Desktop，将未归档项目和会话迁移到当前有风 Buddy。目标目录使用应用导出的 <code>DSH_HOME</code>，兼容正式版、Beta 版和自定义 home。
             </p>
           </div>
           <button
@@ -356,7 +358,7 @@ export function AgentMigrationView() {
           <div className="dshAgentMigrationEmpty">{loading ? '正在读取本机 Agent 数据并检查 Buddy 已有会话…' : '尚未获得扫描结果。'}</div>
         ) : (
           <>
-            <nav className="dshAgentMigrationProviders" role="tablist" aria-label="选择三方 Agent 平台">
+            <nav className="dshAgentMigrationProviders" role="tablist" aria-label="选择 Agent 平台">
               {scan.providers.map((provider) => (
                 <button
                   key={provider.provider}

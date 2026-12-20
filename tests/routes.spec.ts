@@ -26,7 +26,7 @@ describe('agent migration route security', () => {
 })
 
 describe('parseMigrationRequest', () => {
-  it('accepts the three providers and defaults the provider when omitted', () => {
+  it('accepts all providers and defaults the provider when omitted', () => {
     expect(parseMigrationRequest({})).toEqual({})
     expect(parseMigrationRequest({ provider: 'codex', dryRun: true })).toEqual({ provider: 'codex', dryRun: true })
     expect(parseMigrationRequest({ provider: 'workbuddy', threadIds: ['a', 'a', 'b'] })).toEqual({
@@ -36,6 +36,10 @@ describe('parseMigrationRequest', () => {
     expect(parseMigrationRequest({ provider: 'doubao-work', projectIds: ['p1'] })).toEqual({
       provider: 'doubao-work',
       projectIds: ['p1'],
+    })
+    expect(parseMigrationRequest({ provider: 'dsh-desktop', dryRun: false })).toEqual({
+      provider: 'dsh-desktop',
+      dryRun: false,
     })
   })
 

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
+import { zstdCompressSync } from 'node:zlib'
 import { AgentMigrationService } from '../lib/index.js'
 
 const appCandidates = [
@@ -136,18 +137,63 @@ async function buildDoubaoFixture(sourceHome, projectDir) {
   ].join('\n'), 'utf8')
 }
 
+async function buildDshDesktopFixture(sourceHome, projectDir) {
+  await mkdir(join(sourceHome, 'storages'), { recursive: true })
+  await mkdir(projectDir, { recursive: true })
+  await writeFile(join(sourceHome, 'storages', 'workspace.json'), JSON.stringify({
+    unit: { name: 'workspace', version: 2 },
+    global: {
+      initialized: true,
+      workspaceIds: ['workspace-live'],
+      archivedSessionIds: ['session-archived-live'],
+      pinnedSessionIds: [],
+    },
+    tables: {
+      workspaces: {
+        'workspace-live': {
+          path: projectDir,
+          title: 'DSH Desktop Live Project',
+          sessionIds: ['session-dsh-live'],
+          createdAt: '2026-12-18T10:40:13.066Z',
+          updatedAt: '2026-12-18T10:40:13.066Z',
+        },
+      },
+    },
+  }, null, 2), 'utf8')
+  const sessionDir = join(sourceHome, 'sessions', '--dsh-live--', 'session-dsh-live')
+  await mkdir(sessionDir, { recursive: true })
+  const events = [
+    { type: 'session', version: 4, id: 'session-dsh-live', createdAt: 1766000000000, cwd: projectDir, isSeeded: false, delegationDepth: 0, agentPreset: 'standard' },
+    { type: 'model/selection', seq: 0, time: 1766000000001, data: { provider: 'deepseek-official', model: 'deepseek-chat' } },
+    { type: 'agent/inbox/spliced', seq: 1, time: 1766000000002, data: { target: 'next-turn', start: 0, inserted: [{ role: 'user', id: 'dsh-user-live', source: { kind: 'user' }, content: [{ type: 'text', text: '请迁移原生 DSH Desktop 会话' }] }] } },
+    { type: 'turn/start', seq: 2, time: 1766000000003, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, time: 1766000000004, data: { role: 'user', id: 'dsh-user-live', source: { kind: 'user' }, content: [{ type: 'text', text: '请迁移原生 DSH Desktop 会话' }] } },
+    { type: 'step/start', seq: 4, time: 1766000000005, data: { turn: 1, step: 1 } },
+    { type: 'assistant/message', seq: 5, time: 1766000000006, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-chat' }, content: [{ type: 'reasoning', text: '读取项目内容' }, { type: 'text', text: 'DSH Desktop 迁移完成。' }, { type: 'tool-call', id: 'call-dsh', name: 'read', arguments: { path: 'README.md' } }] } } },
+    { type: 'tool/call', seq: 6, time: 1766000000007, data: { turn: 1, step: 1, callId: 'call-dsh', name: 'read', arguments: { path: 'README.md' } } },
+    { type: 'tool/result', seq: 7, time: 1766000000008, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'call-dsh', content: [{ type: 'tool-result', toolCallId: 'call-dsh', content: [{ type: 'text', text: 'DSH README' }] }] } } },
+    { type: 'step/end', seq: 8, time: 1766000000009, data: { turn: 1, step: 1 } },
+    { type: 'turn/end', seq: 9, time: 1766000000010, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'session/title', seq: 10, time: 1766000000011, data: { title: '原生 DSH Desktop 迁移', messageSeqs: [3], source: { kind: 'provider' } } },
+  ]
+  await writeFile(join(sessionDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(`${events.map((event) => JSON.stringify(event)).join('\n')}\n`)), 'utf8')
+}
+
 let ctx
 try {
   const codexHome = join(root, 'codex')
   const workbuddyHome = join(root, 'workbuddy')
   const doubaoHome = join(root, 'doubaowork')
+  const dshDesktopHome = join(root, 'dsh-desktop')
   const codexProject = join(root, 'workbuddy-demo', 'codex-project')
   const codexProjectOnly = join(root, 'codex-project-only')
   const workbuddyProject = join(root, 'workbuddy-project')
   const doubaoProject = join(root, 'doubao-project')
+  const dshDesktopProject = join(root, 'dsh-desktop-project')
   await buildCodexFixture(codexHome, codexProject, codexProjectOnly)
   await buildWorkBuddyFixture(workbuddyHome, workbuddyProject)
   await buildDoubaoFixture(doubaoHome, doubaoProject)
+  await buildDshDesktopFixture(dshDesktopHome, dshDesktopProject)
 
   ctx = new Context()
   await ctx.plugin(Storage)
@@ -164,11 +210,12 @@ try {
     workspaceRegistry: ctx.workspaceRegistry,
     sessions: ctx.sessions,
   }, {
-    sourceHomes: { codex: codexHome, workbuddy: workbuddyHome, 'doubao-work': doubaoHome },
+    sourceHomes: { codex: codexHome, workbuddy: workbuddyHome, 'doubao-work': doubaoHome, 'dsh-desktop': dshDesktopHome },
     statePaths: {
       codex: join(stateDir, 'codex-state.json'),
       workbuddy: join(stateDir, 'workbuddy-state.json'),
       'doubao-work': join(stateDir, 'doubao-work-state.json'),
+      'dsh-desktop': join(stateDir, 'dsh-desktop-state.json'),
     },
     env: { DSH_HOME: appHome },
   })
@@ -179,6 +226,7 @@ try {
     { provider: 'codex', sessionId: 'session-thread-live', threadId: 'thread-live', minEvents: 10 },
     { provider: 'workbuddy', sessionId: 'session-workbuddy-wb-live', threadId: 'wb-live', minEvents: 10 },
     { provider: 'doubao-work', sessionId: 'session-doubao-conv-live', threadId: 'conv-live', minEvents: 10 },
+    { provider: 'dsh-desktop', sessionId: 'session-dsh-session-dsh-live', threadId: 'session-dsh-live', minEvents: 10 },
   ]
   for (const provider of scan.providers) {
     if (provider.availability !== 'ready') {

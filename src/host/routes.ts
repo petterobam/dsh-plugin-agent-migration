@@ -1,4 +1,4 @@
-/** Same-origin HTTP routes for the 三方 Agent 管理 panel. */
+/** Same-origin HTTP routes for the Agent 迁移管理 panel. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BlockList, isIP } from 'node:net'
@@ -114,7 +114,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export function parseMigrationRequest(body: Record<string, unknown>): AgentMigrationRequest {
   const provider = body.provider
   if (provider !== undefined && !isAgentProviderId(provider)) {
-    throw Object.assign(new Error('provider 必须是 codex、workbuddy 或 doubao-work'), { statusCode: 400, code: 'invalid-provider' })
+    throw Object.assign(new Error('provider 必须是 codex、workbuddy、doubao-work 或 dsh-desktop'), { statusCode: 400, code: 'invalid-provider' })
   }
   const dryRun = body.dryRun
   if (dryRun !== undefined && typeof dryRun !== 'boolean') {

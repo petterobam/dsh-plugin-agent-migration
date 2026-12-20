@@ -1,41 +1,41 @@
-# 三方 Agent 管理使用教程
+# Agent 迁移管理使用教程
 
-「三方 Agent 管理」是有风 Buddy 的官方工具，用来把其他 Agent 的未归档项目和本地会话迁移到当前 Buddy。目前支持 **Codex**、**WorkBuddy** 和 **豆包工作**。
+「Agent 迁移管理」是有风 Buddy 的官方工具，用来把其他 Agent 的未归档项目和本地会话迁移到当前 Buddy。目前支持 **Codex**、**WorkBuddy**、**豆包工作** 和 **原生 DSH Desktop**。
 
-## 最短成功路径
+## 快速开始
 
-1. 在 Buddy 左侧「更多」菜单点击「三方 Agent 管理」。
-2. 如果显示安装引导，前往插件中心安装并启用本插件，然后重新打开应用。
-3. 在页面顶部选择要迁移的平台，确认状态为「已识别」，并核对来源目录和目标目录。
-4. 在「项目与工作区」和「未归档会话」中检查勾选内容。
-5. 先点「预览迁移」，查看新增、更新、无变化、跳过和失败数量。
-6. 确认无误后点「开始迁移」，在页面内确认后执行。
-7. 如果本轮新增了会话，完全退出并重新打开有风 Buddy，再到对应项目下查看。
+1. 在 Buddy 左侧「更多」菜单点击「Agent 迁移管理」；如果菜单显示未安装，先按提示安装。
+2. 打开面板后会自动只读扫描四个平台。没有安装的平台会显示「未检测到」，不影响其他平台。
+3. 选择平台，查看项目、未归档会话、待迁移和不可迁移原因。
+4. 按需勾选项目与会话，先用「预览迁移」确认会新增或更新什么。
+5. 点击「开始迁移」，在页内确认后执行。
+6. 如果本轮新增了会话，完全退出并重新打开有风 Buddy，再从侧边栏查看。
 
-## 三个平台的迁移口径
+## 四个平台的迁移口径
 
 | 平台 | 会迁移什么 | 不会迁移什么 |
 | --- | --- | --- |
 | Codex | `archived = 0 AND source = 'vscode'` 的未归档项目和交互会话 | 已归档会话、`exec` 会话、其他来源会话 |
 | WorkBuddy | 未归档、未删除空间下的 `transport = 'local'` 本地会话，以及对应项目根目录 | 云端会话只会显示在「仅在云端，暂不能离线迁移」区域，不会生成空会话 |
 | 豆包工作 | 本地 Agent 模式会话：`assignment.md` 中的需求和 `trajectory.jsonl` 中的助手文本、工具调用与结果 | 普通云端聊天正文不在本机，无法离线迁移；缺少本地目录或正文时会显示跳过原因 |
+| 原生 DSH Desktop | `storages/workspace.json` 的 `archivedSessionIds` 之外的原生会话；项目来自已登记工作区和会话 cwd | 已归档会话不会迁移；未识别格式或无法解析的会话会显示原因 |
 
-WorkBuddy 的本地会话正文通常位于：
-
-```text
-~/.workbuddy/projects/**/<sessionId>.jsonl
-```
-
-豆包工作的本地 Agent 模式会话通常位于豆包工作数据目录的：
+一些常见来源路径：
 
 ```text
-Default/.doubaowork/agent_mode/workspace/.sessions/<conversationId>/
+Codex:        ~/.codex/
+WorkBuddy:    ~/.workbuddy/projects/**/<sessionId>.jsonl
+豆包工作:      Default/.doubaowork/agent_mode/workspace/.sessions/<conversationId>/
+原生 DSH:     ~/.dsh/sessions/**/<sessionId>/session.v4.jsonl.zstd
+原生 DSH 索引: ~/.dsh/storages/workspace.json
 ```
+
+原生 DSH Desktop 可以设置 `DSH_DESKTOP_HOME` 指向自定义数据目录；目标 Buddy 目录仍由当前应用导出的 `DSH_HOME` 决定。两者不是同一个变量。
 
 ## 页面怎么读
 
 - **平台卡片**：显示「已识别 / 暂无可迁移数据 / 未检测到 / 读取失败」，以及项目数、待迁移和已迁移数量。
-- **概览计数**：项目、未归档会话、待迁移、已迁移、运行中、不可迁移。将鼠标停在数字区域或查看下方说明，可以区分云端提示和本地跳过。
+- **概览计数**：项目、未归档会话、待迁移、已迁移、运行中、不可迁移。将鼠标停在数字区域或查看下方说明，可以区分不可迁移提示和本地跳过。
 - **来源目录 / 目标目录**：来源目录是各 Agent 的本地数据目录；目标目录来自当前应用导出的 `DSH_HOME`。
 - **项目与工作区**：每个项目根目录会登记为 Buddy 工作区；同一路径被多个项目共用时只登记一次，已有工作区直接复用且不改名。
 - **会话状态**：
@@ -55,9 +55,17 @@ Default/.doubaowork/agent_mode/workspace/.sessions/<conversationId>/
 $DSH_HOME/agent-migration/codex-state.json
 $DSH_HOME/agent-migration/workbuddy-state.json
 $DSH_HOME/agent-migration/doubao-work-state.json
+$DSH_HOME/agent-migration/dsh-desktop-state.json
 ```
 
-如果使用自定义来源目录，可以设置 `CODEX_HOME`、`WORKBUDDY_HOME` 或 `DOUBAOWORK_HOME`。
+如果使用自定义来源目录，可以设置：
+
+```text
+CODEX_HOME
+WORKBUDDY_HOME
+DOUBAOWORK_HOME
+DSH_DESKTOP_HOME
+```
 
 ## 行为与安全边界
 
@@ -73,6 +81,10 @@ $DSH_HOME/agent-migration/doubao-work-state.json
 ### 为什么新会话要重启后才出现？
 
 工作区登记可以由插件实时更新，但侧边栏的会话清单会在应用启动时建立。新增会话落盘后，完全退出并重新打开 Buddy 最稳妥。已有会话的内容更新通常不需要重启。
+
+### 原生 DSH Desktop 的归档会话在哪里排除？
+
+插件读取 DSH 自己的 `storages/workspace.json`，使用其中 `global.archivedSessionIds` 排除归档会话。不会根据文件名猜测归档状态，也不会移动或删除原始日志。
 
 ### 为什么 WorkBuddy 有些会话显示在云端提示里？
 
@@ -90,6 +102,7 @@ WorkBuddy 的云端会话正文不在本机。插件会列出标题和原因，�
 - 关联的项目目录已不存在；
 - WorkBuddy 本地正文文件缺失或为空；
 - 豆包工作本地存储中没有找到项目目录；
+- 原生 DSH 日志格式尚未支持或文件无法解析；
 - 会话当前在 Buddy 中打开，无法安全覆盖；
 - 会话不在当前平台的固定迁移口径内。
 

@@ -1,4 +1,4 @@
-/** Internal adapter contracts shared by the three source providers. */
+/** Internal adapter contracts shared by all source providers. */
 
 import type {
   AgentProviderAvailability,

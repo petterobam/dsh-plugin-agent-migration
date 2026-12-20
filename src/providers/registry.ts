@@ -16,6 +16,8 @@ export function providerLabel(provider: AgentProviderId): string {
       return 'WorkBuddy'
     case 'doubao-work':
       return '豆包工作'
+    case 'dsh-desktop':
+      return 'DSH Desktop'
   }
 }
 
@@ -43,6 +45,12 @@ export function resolveDoubaoWorkSourceHome(env: NodeJS.ProcessEnv = process.env
   return join(configHome === undefined || configHome === '' ? join(homedir(), '.config') : configHome, 'DoubaoWork')
 }
 
+/** Native DeepSeek Harness home. `DSH_HOME` belongs to the Buddy target and must not be reused here. */
+export function resolveDshDesktopSourceHome(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DSH_DESKTOP_HOME?.trim()
+  return configured === undefined || configured === '' ? join(homedir(), '.dsh') : configured
+}
+
 export function resolveProviderSourceHome(provider: AgentProviderId, env: NodeJS.ProcessEnv = process.env): string {
   switch (provider) {
     case 'codex':
@@ -51,6 +59,8 @@ export function resolveProviderSourceHome(provider: AgentProviderId, env: NodeJS
       return resolveWorkBuddySourceHome(env)
     case 'doubao-work':
       return resolveDoubaoWorkSourceHome(env)
+    case 'dsh-desktop':
+      return resolveDshDesktopSourceHome(env)
   }
 }
 
@@ -62,6 +72,8 @@ export function providerStateFileName(provider: AgentProviderId): string {
       return 'workbuddy-state.json'
     case 'doubao-work':
       return 'doubao-work-state.json'
+    case 'dsh-desktop':
+      return 'dsh-desktop-state.json'
   }
 }
 
@@ -73,5 +85,6 @@ function safeSessionPart(value: string): string {
 export function migrationSessionId(provider: AgentProviderId, threadId: string): string {
   if (provider === 'codex') return `session-${threadId}`
   if (provider === 'workbuddy') return `session-workbuddy-${safeSessionPart(threadId)}`
-  return `session-doubao-${safeSessionPart(threadId)}`
+  if (provider === 'doubao-work') return `session-doubao-${safeSessionPart(threadId)}`
+  return `session-dsh-${safeSessionPart(threadId)}`
 }

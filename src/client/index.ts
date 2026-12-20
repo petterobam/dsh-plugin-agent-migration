@@ -1,4 +1,4 @@
-/** Client face of the official 三方 Agent 管理 tool. */
+/** Client face of the official Agent 迁移管理 tool. */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'

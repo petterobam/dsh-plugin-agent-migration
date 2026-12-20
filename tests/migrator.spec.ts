@@ -215,7 +215,7 @@ function fakeRuntime(sessionsRoot: string): {
   return { ctx, attached, workspaces, get live() { return sessions.live } }
 }
 
-function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'workbuddy' | 'doubao-work', string>>, statePaths: Partial<Record<'codex' | 'workbuddy' | 'doubao-work', string>> = {}): AgentMigrationServiceConfig {
+function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>>, statePaths: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>> = {}): AgentMigrationServiceConfig {
   const home = join(root, 'buddy-home')
   return {
     sourceHomes,
@@ -223,6 +223,7 @@ function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'work
       codex: join(home, 'agent-migration', 'codex-state.json'),
       workbuddy: join(home, 'agent-migration', 'workbuddy-state.json'),
       'doubao-work': join(home, 'agent-migration', 'doubao-work-state.json'),
+      'dsh-desktop': join(home, 'agent-migration', 'dsh-desktop-state.json'),
       ...statePaths,
     },
     env: { DSH_HOME: home },
@@ -238,13 +239,14 @@ describe('AgentMigrationService', () => {
       codex: f.sourceHome,
       workbuddy: join(root, 'missing-workbuddy'),
       'doubao-work': join(root, 'missing-doubao'),
+      'dsh-desktop': join(root, 'missing-dsh'),
     }))
 
     const scan = await service.scan()
     const codex = scan.providers.find((provider) => provider.provider === 'codex')
     expect(codex?.sessions[0]).toMatchObject({ migrated: 'new', projectName: 'Demo Project', running: false })
     expect(codex?.projects.find((project) => project.projectId === 'p2')).toMatchObject({ sessionCount: 0, existingWorkspaces: 0 })
-    expect(scan.providers.map((provider) => provider.provider)).toEqual(['codex', 'workbuddy', 'doubao-work'])
+    expect(scan.providers.map((provider) => provider.provider)).toEqual(['codex', 'workbuddy', 'doubao-work', 'dsh-desktop'])
     expect(scan.targetHome).toBe(join(root, 'buddy-home'))
 
     const first = await service.migrate({ projectIds: ['p1', 'p2'], threadIds: ['thread-1'] })
@@ -282,6 +284,7 @@ describe('AgentMigrationService', () => {
       codex: join(root, 'missing-codex'),
       workbuddy: f.sourceHome,
       'doubao-work': join(root, 'missing-doubao'),
+      'dsh-desktop': join(root, 'missing-dsh'),
     }))
 
     const scan = await service.scan()
@@ -313,6 +316,7 @@ describe('AgentMigrationService', () => {
       codex: join(root, 'missing-codex'),
       workbuddy: join(root, 'missing-workbuddy'),
       'doubao-work': f.sourceHome,
+      'dsh-desktop': join(root, 'missing-dsh'),
     }))
 
     const scan = await service.scan()
