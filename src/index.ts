@@ -8,16 +8,24 @@ import { AgentMigrationService, type MigratorContext } from './migration/migrato
 export const name = 'agent-migration'
 
 /** The tool mutates only live Harness services, never workspace.json directly. */
-export const inject = ['webServer', 'sessionPersistence', 'workspaceRegistry']
+export const inject = ['webServer', 'sessionPersistence', 'workspaceRegistry', 'sessionQuery', 'sessionProjectionCache']
 
 export function apply(ctx: Context): void {
   const liveSessions = ctx.get('sessions')
+  const sessionQuery = ctx.get('sessionQuery')
+  const sessionProjectionCache = ctx.get('sessionProjectionCache')
   const service = new AgentMigrationService({
     sessionPersistence: ctx.get('sessionPersistence') as MigratorContext['sessionPersistence'],
     workspaceRegistry: ctx.get('workspaceRegistry') as MigratorContext['workspaceRegistry'],
     ...(liveSessions === undefined
       ? {}
       : { sessions: liveSessions as NonNullable<MigratorContext['sessions']> }),
+    ...(sessionQuery === undefined
+      ? {}
+      : { sessionQuery: sessionQuery as NonNullable<MigratorContext['sessionQuery']> }),
+    ...(sessionProjectionCache === undefined
+      ? {}
+      : { sessionProjectionCache: sessionProjectionCache as NonNullable<MigratorContext['sessionProjectionCache']> }),
   })
   ctx.effect(
     () => registerAgentMigrationRoutes(ctx, {

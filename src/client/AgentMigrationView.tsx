@@ -19,6 +19,10 @@ interface ProviderSelection {
 
 type SelectionMap = Partial<Record<AgentProviderId, ProviderSelection>>
 
+interface AgentMigrationViewProps {
+  readonly refreshSessions: () => Promise<void>
+}
+
 function dateLabel(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '时间未知'
   return new Intl.DateTimeFormat('zh-CN', {
@@ -170,7 +174,7 @@ function StatCard({ label, value, hint }: { readonly label: string; readonly val
   )
 }
 
-export function AgentMigrationView() {
+export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps) {
   const [scan, setScan] = useState<AgentMigrationScan>()
   const [activeProvider, setActiveProvider] = useState<AgentProviderId>()
   const [selections, setSelections] = useState<SelectionMap>({})
@@ -299,6 +303,11 @@ export function AgentMigrationView() {
       })
       if (!dryRun) {
         await refresh(false)
+        try {
+          await refreshSessions()
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause))
+        }
       }
       setReport(next)
     } catch (cause) {
@@ -476,7 +485,7 @@ export function AgentMigrationView() {
                         即将从 <strong>{active.providerLabel}</strong> {confirmSummary}。来源数据保持只读，Buddy 中已有副本不会被删除。
                       </p>
                       <p className="dshAgentMigrationConfirmHint">
-                        新增会话完成后，需要完全退出并重新打开 Buddy，才会出现在侧边栏。
+                        迁移完成后会自动刷新 Buddy 会话列表，无需重启；来源数据始终保持只读。
                       </p>
                     </div>
                     <div className="dshAgentMigrationConfirmButtons">
@@ -647,8 +656,8 @@ export function AgentMigrationView() {
                         <p className="dshAgentMigrationReportKicker">{report.providerLabel} · {report.dryRun ? '预览结果' : '迁移结果'}</p>
                         <h2>{report.dryRun ? '目前会发生的变更' : '迁移已经完成'}</h2>
                       </div>
-                      <span className={`dshAgentMigrationReportBadge${report.restartRequired ? ' restart' : ''}`}>
-                        {report.dryRun ? '未写入' : report.restartRequired ? '需要重启 Buddy' : '无需重启'}
+                      <span className="dshAgentMigrationReportBadge">
+                        {report.dryRun ? '未写入' : '列表已刷新'}
                       </span>
                     </div>
                     <div className="dshAgentMigrationReportStats">

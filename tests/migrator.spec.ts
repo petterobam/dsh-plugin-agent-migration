@@ -257,7 +257,7 @@ describe('AgentMigrationService', () => {
       await realpath(f.projectDir),
       await realpath(f.projectOnlyDir),
     ].sort())
-    expect(first.restartRequired).toBe(true)
+    expect(first.restartRequired).toBe(false)
     expect(runtime.attached).toEqual(['session-thread-1'])
     expect(runtime.workspaces[0]?.title).toBe('Demo Project')
     expect(JSON.parse(await readFile(f.statePath, 'utf8')).threads['thread-1'].title).toBe('Migration test')
@@ -298,7 +298,7 @@ describe('AgentMigrationService', () => {
     const report = await service.migrate({ provider: 'workbuddy' })
     expect(report.provider).toBe('workbuddy')
     expect(report.results[0]).toMatchObject({ status: 'created', migrationSessionId: 'session-workbuddy-wb-1' })
-    expect(report.restartRequired).toBe(true)
+    expect(report.restartRequired).toBe(false)
     expect(runtime.attached).toEqual(['session-workbuddy-wb-1'])
     expect(await realpath(runtime.workspaces[0]!.path)).toBe(await realpath(f.projectDir))
 

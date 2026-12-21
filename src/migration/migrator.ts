@@ -75,10 +75,27 @@ interface LiveSessionsLike {
   get(id: string): unknown
 }
 
+interface SessionLogSnapshotLike {
+  readonly session: unknown
+  readonly inheritedEventCount: unknown
+  readonly events: readonly unknown[]
+}
+
+interface SessionQueryLike {
+  readSession(id: string): Promise<SessionLogSnapshotLike>
+}
+
+interface SessionProjectionCacheLike {
+  cachedSnapshot(meta: unknown): unknown
+  coldSnapshot(meta: unknown, inheritedEventCount: unknown, events: readonly unknown[]): unknown
+}
+
 export interface MigratorContext {
   readonly sessionPersistence: SessionPersistenceLike
   readonly workspaceRegistry: WorkspaceRegistryLike
   readonly sessions?: LiveSessionsLike
+  readonly sessionQuery?: SessionQueryLike
+  readonly sessionProjectionCache?: SessionProjectionCacheLike
 }
 
 interface PersistedMigrationState {
@@ -112,6 +129,28 @@ async function canonicalPath(path: string): Promise<string | undefined> {
     return (await stat(value)).isDirectory() ? value : undefined
   } catch {
     return undefined
+  }
+}
+
+/**
+ * Create the listing projection used by the sidebar without opening the
+ * migrated Session as a live Agent. This is deliberately best-effort: the
+ * durable Session log is the source of truth, while the projection cache only
+ * supplies the title and list metadata immediately after migration.
+ */
+async function ensureSessionProjection(ctx: MigratorContext, header: unknown): Promise<void> {
+  const cache = ctx.sessionProjectionCache
+  if (cache === undefined) return
+  try {
+    if (cache.cachedSnapshot(header) !== undefined) return
+    const query = ctx.sessionQuery
+    if (query === undefined) return
+    const id = (header as { readonly id?: unknown }).id
+    if (typeof id !== 'string' || id === '') return
+    const snapshot = await query.readSession(id)
+    await cache.coldSnapshot(snapshot.session, snapshot.inheritedEventCount, snapshot.events)
+  } catch (error) {
+    console.warn(`[agent-migration] 会话列表投影生成失败：${String(error)}`)
   }
 }
 
@@ -598,6 +637,7 @@ export class AgentMigrationService {
           const workspace = await ensureSessionWorkspace(this.ctx, inventory, session, canonical, false)
           if (workspace === undefined) throw new Error('无法登记会话工作区')
           await workspace.attachSession(converted.id)
+          await ensureSessionProjection(this.ctx, converted.header)
           results.push(migrationResult(provider, session, 'created', {
             events: converted.events.length,
             workspacePath: canonical,
@@ -611,6 +651,7 @@ export class AgentMigrationService {
         const locationPath = existing.location?.path
         if (locationPath === undefined) throw new Error('当前会话存储未提供可更新文件位置')
         if (await storedSessionMatches(this.ctx.sessionPersistence, converted, locationPath)) {
+          await ensureSessionProjection(this.ctx, converted.header)
           results.push(migrationResult(provider, session, 'unchanged', {
             events: converted.events.length,
             workspacePath: canonical,
@@ -633,6 +674,7 @@ export class AgentMigrationService {
           continue
         }
         await replaceExistingArtifact(locationPath, encodedForExisting(converted, locationPath))
+        await ensureSessionProjection(this.ctx, converted.header)
         results.push(migrationResult(provider, session, 'updated', {
           events: converted.events.length,
           workspacePath: canonical,
@@ -695,7 +737,7 @@ export class AgentMigrationService {
       droppedSessions.length === 0
         ? '口径外会话 0 条'
         : `口径外会话 ${droppedSessions.length} 条（已迁移副本保留，不删除）`,
-      ...(!dryRun && created > 0 ? ['已新增会话；完全退出并重新打开有风 Buddy 后可在侧边栏看到'] : []),
+      ...(!dryRun && results.length > 0 ? ['会话列表已刷新；无需重启 Buddy'] : []),
     ]
     return {
       provider,
@@ -710,7 +752,7 @@ export class AgentMigrationService {
       stillRunning,
       droppedSessions,
       summary,
-      restartRequired: !dryRun && created > 0,
+      restartRequired: false,
     }
   }
 }

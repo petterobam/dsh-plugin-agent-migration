@@ -29,6 +29,9 @@ const StorageJson = await load('dsh-storage-json')
 const StorageDomain = await load('dsh-storage-domain')
 const SessionStore = (await load('dsh-session')).default
 const JsonlSessionPersistence = await load('dsh-session-persistence-jsonl')
+const SessionProjectionRegistry = (await load('dsh-session-projection')).default
+const SessionProjectionCache = (await load('dsh-session-projection-cache')).default
+const SqliteSessionQueryEngine = (await load('dsh-session-query-sqlite')).default
 const WorkspaceRegistry = (await load('dsh-workspace')).default
 
 const root = await mkdtemp(join(tmpdir(), 'agent-migration-live-services-'))
@@ -201,6 +204,9 @@ try {
   await ctx.plugin(StorageDomain, { backend: 'json' })
   await ctx.plugin(SessionStore)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'runtime', 'sessions'), compression: 'zstd' })
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
+  await ctx.plugin(SqliteSessionQueryEngine, { path: join(root, 'runtime', 'session-query.sqlite'), openAt: 'never' })
   await ctx.plugin(WorkspaceRegistry)
 
   const appHome = join(root, 'runtime', 'home')
@@ -209,6 +215,8 @@ try {
     sessionPersistence: ctx.sessionPersistence,
     workspaceRegistry: ctx.workspaceRegistry,
     sessions: ctx.sessions,
+    sessionQuery: ctx.sessionQuery,
+    sessionProjectionCache: ctx.sessionProjectionCache,
   }, {
     sourceHomes: { codex: codexHome, workbuddy: workbuddyHome, 'doubao-work': doubaoHome, 'dsh-desktop': dshDesktopHome },
     statePaths: {
@@ -259,6 +267,10 @@ try {
     }
     const workspace = ctx.workspaceRegistry.list().find((candidate) => candidate.sessionIds.includes(entry.sessionId))
     if (workspace === undefined) throw new Error(`${entry.provider} session did not attach to a workspace`)
+    const listed = await ctx.sessionQuery.listSessions()
+    if (!listed.some((candidate) => candidate.header.id === entry.sessionId)) {
+      throw new Error(`${entry.provider} session did not appear in the live session query list`)
+    }
     const again = await service.migrate({ provider: entry.provider })
     const rerun = again.results.find((candidate) => candidate.threadId === entry.threadId)
     if (rerun?.status !== 'unchanged') {
