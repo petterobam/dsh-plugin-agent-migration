@@ -47,5 +47,28 @@ describe('Codex conversion', () => {
     expect(first.events.map((event) => event.type)).toEqual(expect.arrayContaining([
       'user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end',
     ]))
+    const firstSurface = first.events.find((event) => event.surfaceOp !== undefined)
+    expect(firstSurface).toMatchObject({
+      type: 'system/message',
+      surfaceOp: 'append',
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'system', content: [], source: { kind: 'system-prompt' } },
+      },
+    })
+    const firstUser = first.events.find((event) => event.type === 'user/message')
+    expect(firstSurface!.seq).toBeLessThan(firstUser!.seq)
+  })
+
+  it('rejects a converted surface that lacks the protected system head', () => {
+    const converted = convertCodexThread(thread, items, [{ turnId: 't1', ordinal: 0, status: 'completed' }])
+    const withoutHead = {
+      ...converted,
+      events: converted.events
+        .filter((event) => event.type !== 'system/message')
+        .map((event, seq) => ({ ...event, seq })),
+    }
+    expect(() => validateConvertedThread(withoutHead)).toThrow('protected system/message head')
   })
 })

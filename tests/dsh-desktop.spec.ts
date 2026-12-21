@@ -126,6 +126,17 @@ describe('native DSH Desktop conversion', () => {
     validateConvertedSession(first)
     expect(hasModelVisibleContent(first.events)).toBe(true)
     expect(first.events.filter((event) => event.type === 'user/message')).toHaveLength(1)
+    const firstSurface = first.events.find((event) => event.surfaceOp !== undefined)
+    expect(firstSurface).toMatchObject({
+      type: 'system/message',
+      surfaceOp: 'append',
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'system', content: [], source: { kind: 'system-prompt' } },
+      },
+    })
+    expect(firstSurface!.seq).toBeLessThan(first.events.find((event) => event.type === 'user/message')!.seq)
     const serialized = JSON.stringify(first.events)
     expect(serialized).toContain('迁移原生 DSH 会话')
     expect(serialized).toContain('先读取项目信息')

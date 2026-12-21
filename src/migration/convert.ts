@@ -2,6 +2,7 @@
 
 import type { CodexItemRecord, CodexThreadRecord, CodexTurnRecord } from '../codex/inventory.ts'
 import {
+  appendProtectedSystemHead,
   hasModelVisibleContent,
   validateConvertedSession,
   type ConvertedAgentSession,
@@ -180,6 +181,7 @@ export function convertCodexThread(
   const model = thread.model ?? 'codex-import'
   const turnStatuses = new Map(turns.map((turn) => [turn.turnId, turn.status]))
   let titleWritten = false
+  let protectedSystemHeadWritten = false
 
   turnsOf(items).forEach((turn, turnIndex) => {
     const turnNo = turnIndex + 1
@@ -191,6 +193,15 @@ export function convertCodexThread(
     push('turn/start', { turn: turnNo }, undefined, first?.startedAtMs)
     let step = 1
     push('step/start', { turn: turnNo, step }, undefined, first?.startedAtMs)
+    if (!protectedSystemHeadWritten) {
+      appendProtectedSystemHead(push, {
+        sourceKey: `codex-${thread.threadId}`,
+        turn: turnNo,
+        step,
+        at: first?.startedAtMs,
+      })
+      protectedSystemHeadWritten = true
+    }
 
     for (const entry of userEntries) {
       const mapped = mapCodexItem(entry)

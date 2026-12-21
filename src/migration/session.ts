@@ -64,6 +64,21 @@ export interface BuildNormalizedSessionInput {
   readonly turns: readonly NormalizedTurn[]
 }
 
+export interface ProtectedSystemHeadInput {
+  readonly sourceKey: string
+  readonly turn: number
+  readonly step: number
+  readonly at?: number | undefined
+}
+
+const SURFACE_EVENT_TYPES = new Set([
+  'system/message',
+  'developer/message',
+  'user/message',
+  'assistant/message',
+  'tool/result',
+])
+
 function positiveTime(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback
 }
@@ -75,6 +90,28 @@ function isInterruptedStatus(status: string | undefined): boolean {
     || normalized === 'active' || normalized === 'pending'
     || normalized === 'running' || normalized === 'working'
     || normalized === 'interrupted'
+}
+
+/**
+ * Reserve surface node 0 with an empty, protected system message. Imported
+ * sessions already contain user/assistant history; without this head, the
+ * first live AgentLoop turn would append a system prompt behind that history,
+ * which the live surface fold accepts but strict V4 replay rejects.
+ */
+export function appendProtectedSystemHead(
+  push: (type: string, data: Record<string, unknown>, surfaceOp?: 'append' | 'replace', time?: number) => void,
+  input: ProtectedSystemHeadInput,
+): void {
+  push('system/message', {
+    turn: input.turn,
+    step: input.step,
+    message: {
+      role: 'system',
+      content: [],
+      source: { kind: 'system-prompt' },
+      id: `${input.sourceKey}-system-${input.turn}-${input.step}`,
+    },
+  }, 'append', input.at)
 }
 
 /** Build the same logical DSH v4 event vocabulary used by the Codex adapter. */
@@ -115,6 +152,7 @@ export function buildNormalizedSession(input: BuildNormalizedSessionInput): Conv
   const model = input.model ?? 'imported'
   const turns = input.turns.filter((turn) => turn.userMessages.length > 0 || turn.items.length > 0)
   let titleWritten = false
+  let protectedSystemHeadWritten = false
 
   turns.forEach((turn, turnIndex) => {
     const turnNo = turnIndex + 1
@@ -126,6 +164,10 @@ export function buildNormalizedSession(input: BuildNormalizedSessionInput): Conv
     push('turn/start', { turn: turnNo }, undefined, firstAt)
     let step = 1
     push('step/start', { turn: turnNo, step }, undefined, firstAt)
+    if (!protectedSystemHeadWritten) {
+      appendProtectedSystemHead(push, { sourceKey: input.sourceKey, turn: turnNo, step, at: firstAt })
+      protectedSystemHeadWritten = true
+    }
 
     for (const message of turn.userMessages) {
       const messageSeq = seq
@@ -258,12 +300,19 @@ export function validateConvertedSession(converted: ConvertedAgentSession): void
   if (converted.header.id !== converted.id || converted.header.version !== 4) {
     throw new Error('invalid session header')
   }
+  let firstSurfaceEvent: DshSessionEvent | undefined
   for (let index = 0; index < converted.events.length; index++) {
     const event = converted.events[index]!
     if (event.seq !== index) throw new Error(`non-contiguous event sequence at ${index}: ${event.seq}`)
     if (!Number.isFinite(event.time) || event.time <= 0) throw new Error(`invalid event timestamp at ${index}`)
     if (event.data === null || typeof event.data !== 'object' || Array.isArray(event.data)) {
       throw new Error(`invalid event data at ${index}`)
+    }
+    if (SURFACE_EVENT_TYPES.has(event.type) && firstSurfaceEvent === undefined) {
+      firstSurfaceEvent = event
+      if (event.type !== 'system/message' || event.surfaceOp !== 'append') {
+        throw new Error('migrated session surface must begin with a protected system/message head')
+      }
     }
   }
   const serialized = JSON.stringify(converted.events)
