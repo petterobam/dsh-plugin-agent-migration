@@ -197,6 +197,7 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
       })
       setConfirming(false)
       if (clearReport) setReport(undefined)
+      await refreshSessions()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -303,11 +304,6 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
       })
       if (!dryRun) {
         await refresh(false)
-        try {
-          await refreshSessions()
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : String(cause))
-        }
       }
       setReport(next)
     } catch (cause) {

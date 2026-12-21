@@ -176,11 +176,14 @@ function fakeRuntime(sessionsRoot: string): {
   readonly ctx: MigratorContext
   readonly attached: string[]
   readonly workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }>
+  readonly projections: Array<{ readonly sessionId: string; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }>
   live: Set<string>
 } {
   const records = new Map<string, { readonly location: { readonly path: string } }>()
+  const logs = new Map<string, { readonly session: unknown; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }>()
   const attached: string[] = []
   const workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }> = []
+  const projections: Array<{ readonly sessionId: string; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }> = []
   const sessions = { live: new Set<string>() }
   const ctx: MigratorContext = {
     sessionPersistence: {
@@ -195,9 +198,28 @@ function fakeRuntime(sessionsRoot: string): {
             await mkdir(dirname(location), { recursive: true })
             await writeFile(location, artifact(header, events))
             records.set(rawHeader.id, { location: { path: location } })
+            logs.set(rawHeader.id, { session: header, inheritedEventCount: 0, events })
           },
           async close() {},
         }
+      },
+    },
+    sessionQuery: {
+      async readSession(id) {
+        const snapshot = logs.get(id)
+        if (snapshot === undefined) throw new Error(`missing session log: ${id}`)
+        return snapshot
+      },
+    },
+    sessionProjectionCache: {
+      cachedSnapshot(meta) {
+        const sessionId = (meta as { readonly id: string }).id
+        return projections.find((projection) => projection.sessionId === sessionId)
+      },
+      coldSnapshot(meta, inheritedEventCount, events) {
+        const sessionId = (meta as { readonly id: string }).id
+        projections.push({ sessionId, inheritedEventCount, events })
+        return { sessionId }
       },
     },
     workspaceRegistry: {
@@ -212,7 +234,7 @@ function fakeRuntime(sessionsRoot: string): {
     },
     sessions: { get: (id) => sessions.live.has(id) ? {} : undefined },
   }
-  return { ctx, attached, workspaces, get live() { return sessions.live } }
+  return { ctx, attached, workspaces, projections, get live() { return sessions.live } }
 }
 
 function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>>, statePaths: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>> = {}): AgentMigrationServiceConfig {
@@ -304,8 +326,11 @@ describe('AgentMigrationService', () => {
 
     const stored = await readFile(join(root, 'sessions', 'session-workbuddy-wb-1.jsonl.zstd'))
     expect(stored.length).toBeGreaterThan(0)
+    expect(runtime.projections.map((projection) => projection.sessionId)).toContain('session-workbuddy-wb-1')
+    runtime.projections.splice(0)
     const dedupe = await service.scan()
     expect(dedupe.providers.find((provider) => provider.provider === 'workbuddy')?.sessions[0]).toMatchObject({ migrated: 'existing' })
+    expect(runtime.projections.map((projection) => projection.sessionId)).toContain('session-workbuddy-wb-1')
   })
 
   it('migrates DoubaoWork local Agent-mode sessions with requirement and trajectory', async () => {
