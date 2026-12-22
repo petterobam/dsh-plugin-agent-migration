@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentMigrationProjectResult,
   AgentMigrationReport,
@@ -9,8 +9,14 @@ import type {
   AgentProviderId,
   AgentProviderScan,
   AgentSessionView,
+  AgentWorkspaceRepairReport,
 } from '../contracts.ts'
-import { migrateAgentSessions, scanAgentSources } from './api.ts'
+import {
+  AgentMigrationServiceUnavailableError,
+  migrateAgentSessions,
+  repairWorkspaceMemberships,
+  scanAgentSources,
+} from './api.ts'
 
 interface ProviderSelection {
   readonly sessions: Set<string>
@@ -181,14 +187,26 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
   const [loading, setLoading] = useState(true)
   const [runningAction, setRunningAction] = useState<'preview' | 'migrate'>()
   const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
   const [report, setReport] = useState<AgentMigrationReport>()
+  const [repairReport, setRepairReport] = useState<AgentWorkspaceRepairReport>()
+  const [repairing, setRepairing] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>()
+  const retryAttempt = useRef(0)
 
-  const refresh = async (clearReport = true): Promise<void> => {
+  const refresh = useCallback(async (clearReport = true): Promise<void> => {
+    if (retryTimer.current !== undefined) {
+      clearTimeout(retryTimer.current)
+      retryTimer.current = undefined
+    }
     setLoading(true)
     setError(undefined)
     try {
       const next = await scanAgentSources()
+      retryAttempt.current = 0
+      setStarting(false)
       setScan(next)
       setSelections(defaultsForScan(next))
       setActiveProvider((current) => {
@@ -197,17 +215,43 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
       })
       setConfirming(false)
       if (clearReport) setReport(undefined)
-      await refreshSessions()
+      try {
+        await refreshSessions()
+      } catch (cause) {
+        // A sidebar refresh failure must not turn a successful scan or
+        // migration into a failed operation. Keep the wording neutral because
+        // this path also runs during the initial scan.
+        setNotice(`会话列表刷新失败：${cause instanceof Error ? cause.message : String(cause)}。可点击下方“检查并修复”后重试。`)
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (cause instanceof AgentMigrationServiceUnavailableError) {
+        // Buddy is still mounting the Host services. Keep the panel usable and
+        // retry with backoff instead of showing a raw HTTP status.
+        retryAttempt.current += 1
+        setStarting(true)
+        setError(undefined)
+        if (retryAttempt.current <= 6) {
+          const delay = Math.min(1000 * 2 ** (retryAttempt.current - 1), 8000)
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = undefined
+            void refresh(clearReport)
+          }, delay)
+        }
+      } else {
+        setStarting(false)
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
       setLoading(false)
     }
-  }
+  }, [refreshSessions])
 
   useEffect(() => {
     void refresh()
-  }, [])
+    return () => {
+      if (retryTimer.current !== undefined) clearTimeout(retryTimer.current)
+    }
+  }, [refresh])
 
   const active = useMemo(
     () => scan?.providers.find((provider) => provider.provider === activeProvider)
@@ -294,6 +338,7 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
     if (active === undefined || !hasSelection) return
     setRunningAction(dryRun ? 'preview' : 'migrate')
     setError(undefined)
+    setNotice(undefined)
     setConfirming(false)
     try {
       const next = await migrateAgentSessions({
@@ -302,14 +347,34 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
         threadIds: [...selection.sessions],
         projectIds: [...selection.projects],
       })
-      if (!dryRun) {
-        await refresh(false)
-      }
       setReport(next)
+      if (!dryRun) {
+        try {
+          await refresh(false)
+        } catch (cause) {
+          setNotice(`迁移已完成，但会话列表刷新失败：${cause instanceof Error ? cause.message : String(cause)}。可点击下方“检查并修复”后重试。`)
+        }
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setRunningAction(undefined)
+    }
+  }
+
+  const repair = async (): Promise<void> => {
+    setRepairing(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const next = await repairWorkspaceMemberships()
+      setRepairReport(next)
+      setNotice(next.summary.join(' '))
+      await refresh(false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setRepairing(false)
     }
   }
 
@@ -352,12 +417,51 @@ export function AgentMigrationView({ refreshSessions }: AgentMigrationViewProps)
       </header>
 
       <div className="dshAgentMigrationBody">
+        {starting ? (
+          <div className="dshAgentMigrationStarting" role="status">
+            <strong>迁移服务正在启动</strong>
+            <span>Buddy 正在挂载会话与工作区服务，面板会自动重试，无需重启应用。</span>
+            <button type="button" onClick={() => void refresh()}>立即重试</button>
+          </div>
+        ) : null}
+
         {error === undefined ? null : (
           <div className="dshAgentMigrationError" role="alert">
             <strong>操作没有完成</strong>
             <span>{error}</span>
           </div>
         )}
+
+        {notice === undefined ? null : (
+          <div className="dshAgentMigrationNotice" role="status">
+            <strong>提示</strong>
+            <span>{notice}</span>
+          </div>
+        )}
+
+        <section className="dshAgentMigrationCard dshAgentMigrationRepair" aria-label="会话列表自检">
+          <div className="dshAgentMigrationCardHead">
+            <div>
+              <h2>会话列表自检</h2>
+              <p>如果“我的会话”出现重复归属、加载失败或重启后仍不显示，可先执行一次归属修复。修复只调整本地工作区索引，不修改会话正文。</p>
+            </div>
+            <button
+              className="dshAgentMigrationSecondaryButton"
+              type="button"
+              onClick={() => void repair()}
+              disabled={repairing || runningAction !== undefined}
+            >
+              {repairing ? '检查并修复中…' : '检查并修复'}
+            </button>
+          </div>
+          {repairReport === undefined ? null : (
+            <div className="dshAgentMigrationRepairResult">
+              <span>检查 {repairReport.scannedSessions} 条 · 重复 {repairReport.duplicateSessions} 条 · 修复 {repairReport.repairedSessions} 条</span>
+              <code title={repairReport.workspaceStatePath}>{repairReport.workspaceStatePath}</code>
+              {repairReport.errors.length === 0 ? null : <small>{repairReport.errors.join('；')}</small>}
+            </div>
+          )}
+        </section>
 
         {scan === undefined ? (
           <div className="dshAgentMigrationEmpty">{loading ? '正在读取本机 Agent 数据并检查 Buddy 已有会话…' : '尚未获得扫描结果。'}</div>

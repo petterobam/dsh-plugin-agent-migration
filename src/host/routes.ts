@@ -65,7 +65,10 @@ export function agentMigrationMutationAllowed(context: AgentMigrationRequestCont
   }
 }
 
-export function agentMigrationRequestContext(req: IncomingMessage, expectedPort: number): AgentMigrationRequestContext {
+export function agentMigrationRequestContext(
+  req: IncomingMessage,
+  expectedPort: number,
+): AgentMigrationRequestContext {
   const secFetchSite = req.headers['sec-fetch-site']
   return {
     remoteAddress: req.socket.remoteAddress,
@@ -155,6 +158,20 @@ export function registerAgentMigrationRoutes(ctx: Context, dependencies: AgentMi
 
   disposers.push(ctx.webServer.register({
     kind: 'exact',
+    path: AGENT_MIGRATION_ROUTES.health,
+    handler: (req, res) => {
+      if (req.method !== 'GET' || !agentMigrationRequestAllowed(requestContext(req))) {
+        finishError(res, 403, 'forbidden', 'forbidden')
+        return
+      }
+      // Always 200: readiness is data, not an error. The panel polls this
+      // while Buddy finishes mounting its session and workspace services.
+      finishJson(res, 200, { ok: true, data: dependencies.service.readiness() })
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
     path: AGENT_MIGRATION_ROUTES.scan,
     handler: async (req, res) => {
       if (req.method !== 'GET' || !agentMigrationRequestAllowed(requestContext(req))) {
@@ -163,6 +180,23 @@ export function registerAgentMigrationRoutes(ctx: Context, dependencies: AgentMi
       }
       try {
         finishJson(res, 200, { ok: true, data: await dependencies.service.scan() })
+      } catch (error) {
+        const failure = codedMessage(error)
+        finishError(res, failure.status, failure.code, failure.message)
+      }
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: AGENT_MIGRATION_ROUTES.repairWorkspaces,
+    handler: async (req, res) => {
+      if (req.method !== 'POST' || !agentMigrationMutationAllowed(requestContext(req))) {
+        finishError(res, 403, 'forbidden', 'forbidden')
+        return
+      }
+      try {
+        finishJson(res, 200, { ok: true, data: await dependencies.service.repairWorkspaceMemberships() })
       } catch (error) {
         const failure = codedMessage(error)
         finishError(res, failure.status, failure.code, failure.message)

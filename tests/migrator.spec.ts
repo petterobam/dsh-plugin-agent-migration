@@ -175,14 +175,31 @@ function artifact(header: unknown, events: readonly unknown[]): Buffer {
 function fakeRuntime(sessionsRoot: string): {
   readonly ctx: MigratorContext
   readonly attached: string[]
-  readonly workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }>
+  readonly detached: string[]
+  readonly workspaces: Array<{
+    path: string
+    title: string
+    sessionIds: string[]
+    attachSession(id: string): Promise<void>
+    detachSession(id: string): Promise<void>
+  }>
   readonly projections: Array<{ readonly sessionId: string; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }>
   live: Set<string>
 } {
-  const records = new Map<string, { readonly location: { readonly path: string } }>()
+  const records = new Map<string, {
+    readonly header: { readonly id?: unknown; readonly cwd?: unknown }
+    readonly location: { readonly path: string }
+  }>()
   const logs = new Map<string, { readonly session: unknown; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }>()
   const attached: string[] = []
-  const workspaces: Array<{ path: string; title: string; attachSession(id: string): Promise<void> }> = []
+  const detached: string[] = []
+  const workspaces: Array<{
+    path: string
+    title: string
+    sessionIds: string[]
+    attachSession(id: string): Promise<void>
+    detachSession(id: string): Promise<void>
+  }> = []
   const projections: Array<{ readonly sessionId: string; readonly inheritedEventCount: unknown; readonly events: readonly unknown[] }> = []
   const sessions = { live: new Set<string>() }
   const ctx: MigratorContext = {
@@ -197,7 +214,7 @@ function fakeRuntime(sessionsRoot: string): {
             const location = join(sessionsRoot, `${rawHeader.id}.jsonl.zstd`)
             await mkdir(dirname(location), { recursive: true })
             await writeFile(location, artifact(header, events))
-            records.set(rawHeader.id, { location: { path: location } })
+            records.set(rawHeader.id, { header: header as { id?: unknown; cwd?: unknown }, location: { path: location } })
             logs.set(rawHeader.id, { session: header, inheritedEventCount: 0, events })
           },
           async close() {},
@@ -227,14 +244,26 @@ function fakeRuntime(sessionsRoot: string): {
       async create(path, title) {
         const existing = workspaces.find((workspace) => workspace.path === path)
         if (existing !== undefined) return existing
-        const workspace = { path, title: title ?? path, async attachSession(id: string) { attached.push(id) } }
+        const workspace = {
+          path,
+          title: title ?? path,
+          sessionIds: [] as string[],
+          async attachSession(id: string) {
+            attached.push(id)
+            if (!workspace.sessionIds.includes(id)) workspace.sessionIds.unshift(id)
+          },
+          async detachSession(id: string) {
+            detached.push(id)
+            workspace.sessionIds = workspace.sessionIds.filter((candidate) => candidate !== id)
+          },
+        }
         workspaces.push(workspace)
         return workspace
       },
     },
     sessions: { get: (id) => sessions.live.has(id) ? {} : undefined },
   }
-  return { ctx, attached, workspaces, projections, get live() { return sessions.live } }
+  return { ctx, attached, detached, workspaces, projections, get live() { return sessions.live } }
 }
 
 function serviceConfig(root: string, sourceHomes: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>>, statePaths: Partial<Record<'codex' | 'workbuddy' | 'doubao-work' | 'dsh-desktop', string>> = {}): AgentMigrationServiceConfig {
@@ -296,6 +325,48 @@ describe('AgentMigrationService', () => {
     const third = await service.migrate({ projectIds: [], threadIds: ['thread-1'] })
     expect(third.results[0]?.status).toBe('live-session')
     expect(third.counts.skipped).toBe(1)
+  })
+
+  it('repairs a session that is accounted by two workspaces', async () => {
+    const root = await tempRoot('agent-migration-repair-')
+    const f = await codexFixture(root)
+    const runtime = fakeRuntime(join(root, 'sessions'))
+    const service = new AgentMigrationService(runtime.ctx, serviceConfig(root, {
+      codex: f.sourceHome,
+      workbuddy: join(root, 'missing-workbuddy'),
+      'doubao-work': join(root, 'missing-doubao'),
+      'dsh-desktop': join(root, 'missing-dsh'),
+    }))
+
+    await service.migrate({ projectIds: ['p1'], threadIds: ['thread-1'] })
+    const target = runtime.workspaces[0]!
+    const otherPath = join(root, 'other-workspace')
+    await mkdir(otherPath, { recursive: true })
+    const other = {
+      path: otherPath,
+      title: 'Other',
+      sessionIds: ['session-thread-1'],
+      async attachSession() {},
+      async detachSession(id: string) {
+        this.sessionIds = this.sessionIds.filter((candidate) => candidate !== id)
+      },
+    }
+    runtime.workspaces.push(other)
+    const statePath = join(root, 'buddy-home', 'storages', 'workspace.json')
+    await mkdir(dirname(statePath), { recursive: true })
+    await writeFile(statePath, `${JSON.stringify({
+      tables: {
+        workspaces: {
+          target: { path: target.path, title: target.title, sessionIds: ['session-thread-1'] },
+          other: { path: other.path, title: other.title, sessionIds: ['session-thread-1'] },
+        },
+      },
+    }, null, 2)}\n`, 'utf8')
+
+    const report = await service.repairWorkspaceMemberships()
+    expect(report).toMatchObject({ scannedSessions: 1, duplicateSessions: 1, repairedSessions: 1, skippedSessions: 0 })
+    expect(target.sessionIds).toContain('session-thread-1')
+    expect(other.sessionIds).not.toContain('session-thread-1')
   })
 
   it('migrates WorkBuddy unarchived local sessions and isolates cloud sessions', async () => {

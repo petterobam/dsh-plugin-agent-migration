@@ -3,9 +3,34 @@
 export const AGENT_MIGRATION_API_PREFIX = '/api/wind-buddy/agent-migration'
 
 export const AGENT_MIGRATION_ROUTES = {
+  health: `${AGENT_MIGRATION_API_PREFIX}/health`,
   scan: `${AGENT_MIGRATION_API_PREFIX}/scan`,
   migrate: `${AGENT_MIGRATION_API_PREFIX}/migrate`,
+  repairWorkspaces: `${AGENT_MIGRATION_API_PREFIX}/repair-workspaces`,
 } as const
+
+/**
+ * Readiness of the Host services the panel depends on.
+ *
+ * `ready: false` is a normal startup state (Buddy is still mounting its
+ * session and workspace services), so the panel polls instead of surfacing a
+ * hard failure.
+ */
+export interface AgentMigrationHealth {
+  readonly ready: boolean
+  readonly missing: readonly string[]
+}
+
+/** Result of the explicit workspace-membership repair action. */
+export interface AgentWorkspaceRepairReport {
+  readonly workspaceStatePath: string
+  readonly scannedSessions: number
+  readonly duplicateSessions: number
+  readonly repairedSessions: number
+  readonly skippedSessions: number
+  readonly errors: readonly string[]
+  readonly summary: readonly string[]
+}
 
 export const AGENT_PROVIDER_IDS = ['codex', 'workbuddy', 'doubao-work', 'dsh-desktop'] as const
 

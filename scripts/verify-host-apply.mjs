@@ -8,10 +8,25 @@ import { pathToFileURL } from 'node:url'
 const pluginDir = resolve(new URL('..', import.meta.url).pathname)
 const pkg = JSON.parse(await readFile(join(pluginDir, 'package.json'), 'utf8'))
 const archive = join(pluginDir, 'dist', `${pkg.name}-${pkg.version}.zip`)
+const expectedPaths = [
+  '/api/wind-buddy/agent-migration/health',
+  '/api/wind-buddy/agent-migration/scan',
+  '/api/wind-buddy/agent-migration/migrate',
+  '/api/wind-buddy/agent-migration/repair-workspaces',
+].sort()
+
 const root = await mkdtemp(join(tmpdir(), 'agent-migration-host-apply-'))
 try {
   execFileSync('unzip', ['-q', archive, '-d', root], { stdio: 'inherit' })
   const host = await import(pathToFileURL(join(root, 'lib/index.js')).href)
+
+  // The panel must keep working while Buddy mounts its session services, so the
+  // Host face may only hard-depend on the web server.
+  const inject = [...host.inject].sort()
+  if (inject.length !== 1 || inject[0] !== 'webServer') {
+    throw new Error(`unexpected Host inject: ${JSON.stringify(host.inject)}`)
+  }
+
   const routes = []
   const disposers = []
   const registration = {
@@ -26,12 +41,12 @@ try {
       if (typeof dispose === 'function') disposers.push(dispose)
       return dispose
     },
-    get(name) {
-      if (name === 'sessionPersistence') return { async stat() {}, async create() { throw new Error('not used') } }
-      if (name === 'workspaceRegistry') return { async create() { throw new Error('not used') } }
-      if (name === 'sessions') return undefined
+    // Every session/workspace service is still mounting: the routes must exist
+    // anyway, and the health route must report the missing services.
+    get() {
       return undefined
     },
+    logger: { info() {} },
     webServer: {
       port: 12345,
       register(route) {
@@ -42,11 +57,32 @@ try {
   }
   registration.apply(ctx)
   const paths = routes.map((route) => route.path).sort()
-  if (paths.length !== 2 || !paths.includes('/api/wind-buddy/agent-migration/scan') || !paths.includes('/api/wind-buddy/agent-migration/migrate')) {
+  if (paths.length !== expectedPaths.length || paths.some((path, index) => path !== expectedPaths[index])) {
     throw new Error(`unexpected Host routes: ${JSON.stringify(paths)}`)
   }
+
+  const health = routes.find((route) => route.path.endsWith('/health'))
+  const response = {
+    statusCode: 0,
+    headers: {},
+    setHeader(name, value) { this.headers[name] = value },
+    end(body) { this.body = body },
+  }
+  health.handler({
+    method: 'GET',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:12345', 'sec-fetch-site': 'same-origin' },
+  }, response)
+  const payload = JSON.parse(response.body)
+  if (response.statusCode !== 200 || payload.ok !== true || payload.data.ready !== false) {
+    throw new Error(`unexpected health response: ${response.statusCode} ${response.body}`)
+  }
+  if (!payload.data.missing.includes('sessionPersistence') || !payload.data.missing.includes('workspaceRegistry')) {
+    throw new Error(`health did not report missing services: ${response.body}`)
+  }
+
   for (const dispose of disposers.reverse()) dispose()
-  console.log(`verify-agent-migration-host-apply: imported and registered ${paths.length} routes`)
+  console.log(`verify-agent-migration-host-apply: imported and registered ${paths.length} routes without session services`)
 } finally {
   await rm(root, { recursive: true, force: true })
 }

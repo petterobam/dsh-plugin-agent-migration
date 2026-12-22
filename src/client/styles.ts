@@ -80,6 +80,11 @@ const CSS = `
 .dshAgentMigrationCardHead{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:17px 19px 14px;border-bottom:1px solid var(--amBorder)}
 .dshAgentMigrationCardHead h2,.dshAgentMigrationReport h2{margin:0;font-size:15px;font-weight:700}
 .dshAgentMigrationCardHead p{margin:5px 0 0;color:var(--amText3);font-size:11.5px;line-height:1.55}
+.dshAgentMigrationRepair{border-color:color-mix(in srgb,var(--amInfo) 24%,var(--amBorder))}
+.dshAgentMigrationRepair .dshAgentMigrationCardHead{align-items:center}
+.dshAgentMigrationRepairResult{display:flex;flex-direction:column;gap:5px;padding:12px 19px;color:var(--amText2);font-size:11.5px;line-height:1.55}
+.dshAgentMigrationRepairResult code{overflow-wrap:anywhere;color:var(--amText3);font-size:10.5px}
+.dshAgentMigrationRepairResult small{color:var(--amWarning);font-size:11px;line-height:1.5}
 .dshAgentMigrationInlineCount{flex:none;padding:4px 8px;border-radius:999px;background:var(--amBg3);color:var(--amText2);font-size:11px;font-weight:650;white-space:nowrap}
 .dshAgentMigrationProjectList{display:flex;flex-direction:column}
 .dshAgentMigrationProject{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;align-items:start;padding:13px 19px;border-top:1px solid var(--amBorder)}
@@ -123,6 +128,10 @@ const CSS = `
 .dshAgentMigrationEmpty{padding:30px 20px;color:var(--amText3);font-size:12.5px;line-height:1.7;text-align:center}
 .dshAgentMigrationError{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--amError) 30%,transparent);border-radius:12px;background:color-mix(in srgb,var(--amError) 7%,transparent);color:var(--amError);font-size:12px;line-height:1.55}
 .dshAgentMigrationError strong{font-size:12px}
+.dshAgentMigrationStarting{display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--amWarning) 32%,transparent);border-radius:12px;background:color-mix(in srgb,var(--amWarning) 8%,transparent);color:var(--amText2);font-size:12px;line-height:1.55}
+.dshAgentMigrationStarting strong{color:var(--amWarning);font-size:12px}
+.dshAgentMigrationStarting button{align-self:flex-start;margin-top:2px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--amWarning) 40%,transparent);border-radius:999px;background:transparent;color:var(--amWarning);font-size:11.5px;font-weight:600;cursor:pointer}
+.dshAgentMigrationStarting button:hover{background:color-mix(in srgb,var(--amWarning) 12%,transparent)}
 .dshAgentMigrationReport{padding:19px 20px;border-color:color-mix(in srgb,var(--amBrand) 28%,var(--amBorder));background:color-mix(in srgb,var(--amBrand) 4%,var(--amBg))}
 .dshAgentMigrationReportHead{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .dshAgentMigrationReportKicker{margin:0 0 5px;color:var(--amBrand);font-size:11px;font-weight:700;letter-spacing:.04em}

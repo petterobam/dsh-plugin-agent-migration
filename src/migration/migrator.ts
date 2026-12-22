@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import {
   AGENT_PROVIDER_IDS,
+  type AgentMigrationHealth,
   type AgentMigrationProjectResult,
   type AgentMigrationReport,
   type AgentMigrationRequest,
@@ -19,6 +20,7 @@ import {
   type AgentProviderId,
   type AgentProviderScan,
   type AgentSessionView,
+  type AgentWorkspaceRepairReport,
 } from '../contracts.ts'
 import { createAgentProviderContext } from '../providers/contexts.ts'
 import {
@@ -40,6 +42,10 @@ import {
 } from './session.ts'
 
 interface PersistenceSnapshotLike {
+  readonly header?: {
+    readonly id?: unknown
+    readonly cwd?: unknown
+  }
   readonly location?: { readonly path?: string }
 }
 
@@ -56,6 +62,7 @@ interface SessionReadHandleLike {
 
 interface SessionPersistenceLike {
   stat(id: string): Promise<PersistenceSnapshotLike | undefined>
+  list?(): Promise<readonly PersistenceSnapshotLike[]>
   create(header: unknown): Promise<SessionHandleLike>
   open?(id: string, access: 'read'): Promise<SessionReadHandleLike>
 }
@@ -64,6 +71,7 @@ interface WorkspaceLike {
   readonly path: string
   readonly title: string
   attachSession(sessionId: string): Promise<void>
+  detachSession(sessionId: string): Promise<void>
 }
 
 interface WorkspaceRegistryLike {
@@ -90,12 +98,36 @@ interface SessionProjectionCacheLike {
   coldSnapshot(meta: unknown, inheritedEventCount: unknown, events: readonly unknown[]): unknown
 }
 
+/**
+ * Live Harness services the migrator reads.
+ *
+ * Every field is optional because the Host face resolves them lazily: the
+ * routes must exist before the session and workspace services finish mounting.
+ * Read-only scanning tolerates a missing service; any write path fails with a
+ * structured `service-unavailable` error instead of an opaque 404.
+ */
 export interface MigratorContext {
+  readonly sessionPersistence: SessionPersistenceLike | undefined
+  readonly workspaceRegistry: WorkspaceRegistryLike | undefined
+  readonly sessions: LiveSessionsLike | undefined
+  readonly sessionQuery: SessionQueryLike | undefined
+  readonly sessionProjectionCache: SessionProjectionCacheLike | undefined
+}
+
+/** The subset of services a write needs before it can touch a session log. */
+interface WritableMigratorContext extends MigratorContext {
   readonly sessionPersistence: SessionPersistenceLike
   readonly workspaceRegistry: WorkspaceRegistryLike
-  readonly sessions?: LiveSessionsLike
-  readonly sessionQuery?: SessionQueryLike
-  readonly sessionProjectionCache?: SessionProjectionCacheLike
+}
+
+const REQUIRED_WRITE_SERVICES = ['sessionPersistence', 'workspaceRegistry'] as const
+
+function serviceUnavailable(missing: readonly string[]): Error & { statusCode: number; code: string } {
+  const detail = missing.length === 0 ? 'Buddy 服务' : missing.join('、')
+  return Object.assign(
+    new Error(`迁移服务尚未就绪（缺少 ${detail}），请稍后重试。`),
+    { statusCode: 503, code: 'service-unavailable' },
+  )
 }
 
 interface PersistedMigrationState {
@@ -121,6 +153,11 @@ export function agentMigrationStatePath(
   provider: AgentProviderId = 'codex',
 ): string {
   return join(resolveApplicationHome(env), 'agent-migration', providerStateFileName(provider))
+}
+
+/** Durable workspace membership ledger used by the repair action. */
+export function workspaceStatePath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolveApplicationHome(env), 'storages', 'workspace.json')
 }
 
 async function canonicalPath(path: string): Promise<string | undefined> {
@@ -306,13 +343,15 @@ function projectRootTitle(
 
 async function registeredCanonicalPaths(ctx: MigratorContext): Promise<ReadonlySet<string>> {
   const paths = new Set<string>()
-  for (const workspace of ctx.workspaceRegistry.list()) {
+  const registry = ctx.workspaceRegistry
+  if (registry === undefined) return paths
+  for (const workspace of registry.list()) {
     paths.add(await canonicalPath(workspace.path) ?? workspace.path)
   }
   return paths
 }
 
-async function findWorkspace(ctx: MigratorContext, canonical: string): Promise<WorkspaceLike | undefined> {
+async function findWorkspace(ctx: WritableMigratorContext, canonical: string): Promise<WorkspaceLike | undefined> {
   for (const workspace of ctx.workspaceRegistry.list()) {
     if (workspace.path === canonical) return workspace
     if (await canonicalPath(workspace.path) === canonical) return workspace
@@ -320,8 +359,73 @@ async function findWorkspace(ctx: MigratorContext, canonical: string): Promise<W
   return undefined
 }
 
+interface WorkspaceStateRecord {
+  path?: unknown
+  title?: unknown
+  sessionIds?: unknown
+  [key: string]: unknown
+}
+
+interface WorkspaceStateDocument {
+  readonly tables?: {
+    readonly workspaces?: Record<string, WorkspaceStateRecord>
+  }
+  readonly [key: string]: unknown
+}
+
+function recordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function sessionIdsOf(record: WorkspaceStateRecord): string[] {
+  return Array.isArray(record.sessionIds)
+    ? record.sessionIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    : []
+}
+
+async function readWorkspaceState(path: string): Promise<WorkspaceStateDocument> {
+  const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+  if (!recordValue(parsed)) throw new Error('workspace.json 顶层不是对象')
+  const tables = recordValue(parsed.tables) ? parsed.tables : undefined
+  const workspaces = tables !== undefined && recordValue(tables.workspaces) ? tables.workspaces : undefined
+  if (workspaces === undefined) throw new Error('workspace.json 缺少 tables.workspaces')
+  return parsed as WorkspaceStateDocument
+}
+
+async function writeWorkspaceState(path: string, document: WorkspaceStateDocument): Promise<void> {
+  const backup = `${path}.bak-agent-migration-${Date.now()}`
+  await copyFile(path, backup)
+  const temp = `${path}.${randomUUID()}.tmp`
+  await writeFile(temp, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600 })
+  await rename(temp, path)
+}
+
+/**
+ * Make one session belong to exactly one workspace.
+ *
+ * `WorkspaceEntity.sessionIds` intentionally hides memberships whose cwd no
+ * longer matches the workspace path, so a stale duplicate cannot be found by
+ * reading that getter. Detaching from every other workspace is idempotent and
+ * repairs both the visible and hidden membership records.
+ */
+async function claimSessionWorkspace(
+  ctx: WritableMigratorContext,
+  target: WorkspaceLike,
+  sessionId: string,
+): Promise<void> {
+  for (const workspace of ctx.workspaceRegistry.list()) {
+    if (workspace === target) continue
+    await workspace.detachSession(sessionId)
+  }
+  await target.attachSession(sessionId)
+}
+
 async function migrateProjectWorkspaces(
-  ctx: MigratorContext,
+  ctx: WritableMigratorContext,
   projects: readonly AgentProviderProjectRecord[],
   dryRun: boolean,
 ): Promise<readonly AgentMigrationProjectResult[]> {
@@ -383,7 +487,7 @@ async function sessionWorkspaceTitle(
 }
 
 async function ensureSessionWorkspace(
-  ctx: MigratorContext,
+  ctx: WritableMigratorContext,
   inventory: AgentProviderInventoryData,
   session: AgentProviderSessionRecord,
   canonical: string,
@@ -429,10 +533,15 @@ async function scanProvider(
   for (const session of inventory.sessions) {
     const migrationSessionId = sessionIdFor(inventory.provider, session.threadId)
     let migrated: AgentSessionView['migrated'] = 'new'
-    try {
-      migrated = await ctx.sessionPersistence.stat(migrationSessionId) === undefined ? 'new' : 'existing'
-    } catch {
+    const persistence = ctx.sessionPersistence
+    if (persistence === undefined) {
       migrated = 'unavailable'
+    } else {
+      try {
+        migrated = await persistence.stat(migrationSessionId) === undefined ? 'new' : 'existing'
+      } catch {
+        migrated = 'unavailable'
+      }
     }
     if (migrated === 'existing') await ensureSessionProjection(ctx, migrationSessionId)
     const skipReason = effectiveSkipReason(session)
@@ -539,6 +648,165 @@ export class AgentMigrationService {
     return agentMigrationStatePath(this.env, provider)
   }
 
+  /** Report which live services the write path still needs. */
+  readiness(): AgentMigrationHealth {
+    const missing = REQUIRED_WRITE_SERVICES.filter((name) => this.ctx[name] === undefined)
+    return { ready: missing.length === 0, missing }
+  }
+
+  /**
+   * Repair stale workspace memberships that make the Buddy sidebar fail to
+   * load. The normal migration path repairs each migrated session; this action
+   * covers sessions that were already present before this plugin was installed.
+   */
+  async repairWorkspaceMemberships(): Promise<AgentWorkspaceRepairReport> {
+    const persistence = this.ctx.sessionPersistence
+    if (persistence === undefined) throw serviceUnavailable(this.readiness().missing)
+
+    const statePath = workspaceStatePath(this.env)
+    const document = await readWorkspaceState(statePath)
+    const workspaces = document.tables?.workspaces
+    if (workspaces === undefined) throw new Error('workspace.json 缺少 tables.workspaces')
+
+    const snapshots = persistence.list === undefined ? [] : await persistence.list()
+    const snapshotById = new Map<string, PersistenceSnapshotLike>()
+    const sessionIds = new Set<string>()
+    for (const snapshot of snapshots) {
+      const id = stringValue(snapshot.header?.id)
+      if (id !== undefined) {
+        snapshotById.set(id, snapshot)
+        sessionIds.add(id)
+      }
+    }
+    for (const record of Object.values(workspaces)) {
+      for (const sessionId of sessionIdsOf(record)) sessionIds.add(sessionId)
+    }
+
+    const workspacePaths = new Map<string, string>()
+    for (const [workspaceId, record] of Object.entries(workspaces)) {
+      const path = stringValue(record.path)
+      if (path !== undefined) workspacePaths.set(workspaceId, await canonicalPath(path) ?? path)
+    }
+
+    let registryWorkspaces: readonly WorkspaceLike[] | undefined
+    try {
+      registryWorkspaces = this.ctx.workspaceRegistry?.list()
+    } catch {
+      // A broken registry is exactly the state this action is meant to repair.
+      registryWorkspaces = undefined
+    }
+
+    let duplicateSessions = 0
+    let repairedSessions = 0
+    let skippedSessions = 0
+    let changed = false
+    const errors: string[] = []
+
+    for (const sessionId of sessionIds) {
+      try {
+        const snapshot = snapshotById.get(sessionId) ?? await persistence.stat(sessionId)
+        const cwd = stringValue(snapshot?.header?.cwd)
+        if (cwd === undefined) {
+          skippedSessions += 1
+          continue
+        }
+        const canonical = await canonicalPath(cwd)
+        if (canonical === undefined) {
+          skippedSessions += 1
+          continue
+        }
+        const targetId = [...workspacePaths.entries()].find(([, path]) => path === canonical)?.[0]
+        if (targetId === undefined) {
+          skippedSessions += 1
+          continue
+        }
+        const holders = Object.entries(workspaces)
+          .filter(([, record]) => sessionIdsOf(record).includes(sessionId))
+          .map(([workspaceId]) => workspaceId)
+        if (holders.length === 0) {
+          skippedSessions += 1
+          continue
+        }
+        if (holders.length > 1) duplicateSessions += 1
+        if (holders.length === 1 && holders[0] === targetId) continue
+
+        if (registryWorkspaces !== undefined) {
+          let target: WorkspaceLike | undefined
+          for (const candidate of registryWorkspaces) {
+            if (candidate.path === workspaces[targetId]?.path || await canonicalPath(candidate.path) === canonical) {
+              target = candidate
+              break
+            }
+          }
+          if (target === undefined) {
+            skippedSessions += 1
+            continue
+          }
+          for (const candidate of registryWorkspaces) {
+            if (candidate !== target) await candidate.detachSession(sessionId)
+          }
+          await target.attachSession(sessionId)
+        } else {
+          for (const [workspaceId, record] of Object.entries(workspaces)) {
+            if (workspaceId === targetId) continue
+            const ids = sessionIdsOf(record)
+            if (ids.includes(sessionId)) record.sessionIds = ids.filter((id) => id !== sessionId)
+          }
+          const target = workspaces[targetId]
+          if (target === undefined) {
+            skippedSessions += 1
+            continue
+          }
+          const targetIds = sessionIdsOf(target)
+          if (!targetIds.includes(sessionId)) target.sessionIds = [sessionId, ...targetIds]
+          changed = true
+        }
+        repairedSessions += 1
+      } catch (error) {
+        skippedSessions += 1
+        errors.push(`${sessionId}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    if (changed) await writeWorkspaceState(statePath, document)
+    const summary = [
+      `检查 ${sessionIds.size} 条已登记会话，发现 ${duplicateSessions} 条重复归属。`,
+      repairedSessions === 0
+        ? '工作区归属正常，无需修改。'
+        : `已修复 ${repairedSessions} 条会话归属；重启 Buddy 后“我的会话”会重新加载。`,
+      ...(skippedSessions === 0 ? [] : [`跳过 ${skippedSessions} 条无法确认目录的会话。`]),
+    ]
+    return {
+      workspaceStatePath: statePath,
+      scannedSessions: sessionIds.size,
+      duplicateSessions,
+      repairedSessions,
+      skippedSessions,
+      errors,
+      summary,
+    }
+  }
+
+  /**
+   * Narrow the lazily resolved context once a write actually starts.
+   *
+   * A missing service is a retryable state, not a client error: the panel
+   * keeps polling health until the Host finishes mounting.
+   */
+  private requireWritableContext(): WritableMigratorContext {
+    const { sessionPersistence, workspaceRegistry } = this.ctx
+    if (sessionPersistence === undefined || workspaceRegistry === undefined) {
+      throw serviceUnavailable(this.readiness().missing)
+    }
+    return {
+      sessionPersistence,
+      workspaceRegistry,
+      sessions: this.ctx.sessions,
+      sessionQuery: this.ctx.sessionQuery,
+      sessionProjectionCache: this.ctx.sessionProjectionCache,
+    }
+  }
+
   async scan(): Promise<AgentMigrationScan> {
     const providers: AgentProviderScan[] = []
     for (const provider of AGENT_PROVIDER_IDS) {
@@ -555,6 +823,7 @@ export class AgentMigrationService {
   }
 
   async migrate(request: AgentMigrationRequest = {}): Promise<AgentMigrationReport> {
+    const writable = this.requireWritableContext()
     const requestedProvider: unknown = request.provider ?? this.defaultProvider
     if (!isAgentProviderId(requestedProvider)) {
       throw Object.assign(new Error('未知的迁移来源'), { statusCode: 400, code: 'invalid-provider' })
@@ -571,7 +840,7 @@ export class AgentMigrationService {
     const selectedProjects = wantedProjects === undefined
       ? inventory.projects
       : inventory.projects.filter((project) => wantedProjects.has(project.projectId))
-    const projectResults = await migrateProjectWorkspaces(this.ctx, selectedProjects, dryRun)
+    const projectResults = await migrateProjectWorkspaces(writable, selectedProjects, dryRun)
     const wanted = request.threadIds === undefined ? undefined : new Set(request.threadIds)
     const selected = wanted === undefined
       ? inventory.sessions
@@ -617,7 +886,7 @@ export class AgentMigrationService {
       }
 
       try {
-        const existing = await this.ctx.sessionPersistence.stat(converted.id)
+        const existing = await writable.sessionPersistence.stat(converted.id)
         if (existing === undefined) {
           if (dryRun) {
             results.push(migrationResult(provider, session, 'would-create', {
@@ -626,17 +895,17 @@ export class AgentMigrationService {
             }))
             continue
           }
-          const handle = await this.ctx.sessionPersistence.create(converted.header)
+          const handle = await writable.sessionPersistence.create(converted.header)
           try {
             await handle.append(converted.events)
             await handle.flush()
           } finally {
             await handle.close()
           }
-          const workspace = await ensureSessionWorkspace(this.ctx, inventory, session, canonical, false)
+          const workspace = await ensureSessionWorkspace(writable, inventory, session, canonical, false)
           if (workspace === undefined) throw new Error('无法登记会话工作区')
-          await workspace.attachSession(converted.id)
-          await ensureSessionProjection(this.ctx, converted.id)
+          await claimSessionWorkspace(writable, workspace, converted.id)
+          await ensureSessionProjection(writable, converted.id)
           results.push(migrationResult(provider, session, 'created', {
             events: converted.events.length,
             workspacePath: canonical,
@@ -644,13 +913,13 @@ export class AgentMigrationService {
           continue
         }
 
-        const workspace = await ensureSessionWorkspace(this.ctx, inventory, session, canonical, false)
-        if (workspace === undefined) throw new Error('无法登记会话工作区')
-        await workspace.attachSession(converted.id)
+        const workspace = await ensureSessionWorkspace(writable, inventory, session, canonical, dryRun)
+        if (!dryRun && workspace === undefined) throw new Error('无法登记会话工作区')
+        if (!dryRun && workspace !== undefined) await claimSessionWorkspace(writable, workspace, converted.id)
         const locationPath = existing.location?.path
         if (locationPath === undefined) throw new Error('当前会话存储未提供可更新文件位置')
-        if (await storedSessionMatches(this.ctx.sessionPersistence, converted, locationPath)) {
-          await ensureSessionProjection(this.ctx, converted.id)
+        if (await storedSessionMatches(writable.sessionPersistence, converted, locationPath)) {
+          await ensureSessionProjection(writable, converted.id)
           results.push(migrationResult(provider, session, 'unchanged', {
             events: converted.events.length,
             workspacePath: canonical,
@@ -664,7 +933,7 @@ export class AgentMigrationService {
           }))
           continue
         }
-        if (this.ctx.sessions?.get(converted.id) !== undefined) {
+        if (writable.sessions?.get(converted.id) !== undefined) {
           results.push(migrationResult(provider, session, 'live-session', {
             events: converted.events.length,
             workspacePath: canonical,
@@ -673,7 +942,7 @@ export class AgentMigrationService {
           continue
         }
         await replaceExistingArtifact(locationPath, encodedForExisting(converted, locationPath))
-        await ensureSessionProjection(this.ctx, converted.id)
+        await ensureSessionProjection(writable, converted.id)
         results.push(migrationResult(provider, session, 'updated', {
           events: converted.events.length,
           workspacePath: canonical,

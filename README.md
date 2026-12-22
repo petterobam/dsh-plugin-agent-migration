@@ -74,8 +74,12 @@ node scripts/verify-live-services.mjs
 
 ## Host API
 
+- `GET /api/wind-buddy/agent-migration/health`
 - `GET /api/wind-buddy/agent-migration/scan`
 - `POST /api/wind-buddy/agent-migration/migrate`
+- `POST /api/wind-buddy/agent-migration/repair-workspaces`
+
+Host 面只硬依赖 `webServer`：会话、工作区和投影服务在每个请求里按需解析。这样 Buddy 启动过程中即使这些服务还没挂载完，路由也已经存在，面板会显示“迁移服务正在启动”并按退避自动重试，而不是抛出 `HTTP 404` 后只能重启应用。`health` 返回 `{ ready, missing }`，`migrate` 在写入服务缺失时返回可重试的 `503 service-unavailable`。
 
 扫描请求返回四个平台的 `providers`、来源目录、目标 `DSH_HOME` 与结构化计数。迁移请求体支持：
 

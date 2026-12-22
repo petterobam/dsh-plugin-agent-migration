@@ -7,26 +7,47 @@ import { AgentMigrationService, type MigratorContext } from './migration/migrato
 
 export const name = 'agent-migration'
 
-/** The tool mutates only live Harness services, never workspace.json directly. */
-export const inject = ['webServer', 'sessionPersistence', 'workspaceRegistry', 'sessionQuery', 'sessionProjectionCache']
+/**
+ * The HTTP server is the only hard dependency.
+ *
+ * Session, workspace, and projection services are resolved per request through
+ * {@link lazyMigratorContext}. Requiring them here made the whole plugin
+ * pending until every one of them had mounted, so a slow (or reloading)
+ * service left the panel with no routes at all — the renderer then surfaced an
+ * opaque `HTTP 404` and only a full application restart recovered it.
+ */
+export const inject = ['webServer']
+
+/**
+ * Resolve the live Harness services on every access.
+ *
+ * Cordis disposes and re-applies a plugin whenever one of its dependencies is
+ * replaced. Reading through getters keeps route registration independent of
+ * that lifecycle: the routes exist as soon as the web server does, and each
+ * request observes whichever service instance is current at that moment.
+ */
+function lazyMigratorContext(ctx: Context): MigratorContext {
+  return {
+    get sessionPersistence() {
+      return ctx.get('sessionPersistence') as MigratorContext['sessionPersistence']
+    },
+    get workspaceRegistry() {
+      return ctx.get('workspaceRegistry') as MigratorContext['workspaceRegistry']
+    },
+    get sessions() {
+      return ctx.get('sessions') as MigratorContext['sessions']
+    },
+    get sessionQuery() {
+      return ctx.get('sessionQuery') as MigratorContext['sessionQuery']
+    },
+    get sessionProjectionCache() {
+      return ctx.get('sessionProjectionCache') as MigratorContext['sessionProjectionCache']
+    },
+  }
+}
 
 export function apply(ctx: Context): void {
-  const liveSessions = ctx.get('sessions')
-  const sessionQuery = ctx.get('sessionQuery')
-  const sessionProjectionCache = ctx.get('sessionProjectionCache')
-  const service = new AgentMigrationService({
-    sessionPersistence: ctx.get('sessionPersistence') as MigratorContext['sessionPersistence'],
-    workspaceRegistry: ctx.get('workspaceRegistry') as MigratorContext['workspaceRegistry'],
-    ...(liveSessions === undefined
-      ? {}
-      : { sessions: liveSessions as NonNullable<MigratorContext['sessions']> }),
-    ...(sessionQuery === undefined
-      ? {}
-      : { sessionQuery: sessionQuery as NonNullable<MigratorContext['sessionQuery']> }),
-    ...(sessionProjectionCache === undefined
-      ? {}
-      : { sessionProjectionCache: sessionProjectionCache as NonNullable<MigratorContext['sessionProjectionCache']> }),
-  })
+  const service = new AgentMigrationService(lazyMigratorContext(ctx))
   ctx.effect(
     () => registerAgentMigrationRoutes(ctx, {
       service,
@@ -34,9 +55,13 @@ export function apply(ctx: Context): void {
     }),
     'agent-migration: same-origin routes',
   )
+  // Startup evidence: the panel's 404s were invisible without a Host-side
+  // breadcrumb, and this line is what the startup-safety smoke greps for.
+  ctx.logger.info('[agent-migration] Host routes registered; session services resolve per request')
 }
 
-export { AgentMigrationService, agentMigrationStatePath, resolveApplicationHome } from './migration/migrator.ts'
+export { AgentMigrationService, agentMigrationStatePath, resolveApplicationHome, workspaceStatePath } from './migration/migrator.ts'
+export type { MigratorContext } from './migration/migrator.ts'
 export { readCodexInventory, readCodexThreadContent, resolveCodexHome } from './codex/inventory.ts'
 export { convertCodexThread, validateConvertedThread } from './migration/convert.ts'
 export {
